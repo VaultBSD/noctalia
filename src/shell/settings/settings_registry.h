@@ -382,7 +382,9 @@ namespace settings {
       rankOf[i] = it->second;
     }
     std::vector<std::size_t> order(count);
-    std::ranges::iota(order, std::size_t{0});
+    for (std::size_t i = 0; i < count; ++i) {
+      order[i] = i;
+    }
     std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return rankOf[a] < rankOf[b]; });
     return order;
   }
