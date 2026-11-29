@@ -5,7 +5,8 @@
 #include <exception>
 #include <string>
 
-#if defined(_LIBCPP_HAS_TIME_ZONE_DATABASE) && !_LIBCPP_HAS_TIME_ZONE_DATABASE
+#if defined(__FreeBSD__)                                                                                               \
+    || (defined(_LIBCPP_VERSION) && (!defined(_LIBCPP_HAS_TIME_ZONE_DATABASE) || !_LIBCPP_HAS_TIME_ZONE_DATABASE))
 #define NOCTALIA_USE_GLIB_TZDB 1
 #include <glib.h>
 #else
