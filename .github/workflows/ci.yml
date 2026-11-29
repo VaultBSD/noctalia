@@ -161,3 +161,59 @@ jobs:
         with:
           path: .ccache
           key: ccache-fedora-${{ github.sha }}
+
+  build-freebsd:
+    name: Build (FreeBSD 15)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-freebsd-${{ github.sha }}
+          restore-keys: ccache-freebsd-
+
+      - name: Build and test
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "15"
+          mem: 8192
+          sync: rsync
+          copyback: ${{ github.event_name == 'push' }}
+          cache-after-prepare: true
+          prepare: |
+            set -eu
+            env ASSUME_ALWAYS_YES=yes pkg update -q
+            env ASSUME_ALWAYS_YES=yes pkg install -y \
+              git meson ninja just bash pkgconf ccache dbus python3 dejavu \
+              wayland wayland-protocols \
+              libglvnd mesa-libs mesa-dri \
+              freetype2 fontconfig \
+              cairo pango harfbuzz \
+              libxkbcommon glib \
+              libsecret libsodium \
+              sdbus-cpp pipewire wireplumber polkit \
+              curl webp libjxl libsndfile librsvg2-rust \
+              libqalculate libxml2 \
+              md4c tomlplusplus libical \
+              nlohmann-json stb evdev-proto upower
+            py_ver=$(python3 -c 'import sys; print(f"py{sys.version_info.major}{sys.version_info.minor}")')
+            env ASSUME_ALWAYS_YES=yes pkg install -y "${py_ver}-sqlite3"
+            host=$(hostname)
+            grep -qE "[[:space:]]${host}([[:space:]]|$)" /etc/hosts || printf '127.0.0.1 %s\n::1 %s\n' "$host" "$host" >> /etc/hosts
+          run: |
+            set -eu
+            export CCACHE_DIR="$PWD/.ccache"
+            export CCACHE_MAXSIZE=1G
+            just build
+            just test debug --print-errorlogs
+            rm -rf build-debug compile_commands.json
+
+      - name: Save ccache
+        if: github.event_name == 'push'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-freebsd-${{ github.sha }}
