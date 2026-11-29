@@ -71,10 +71,7 @@ namespace {
   const std::vector<std::vector<std::string>>& suspendCommandVariants() {
     static const std::vector<std::vector<std::string>> variants = {
 #ifdef __FreeBSD__
-        {"acpiconf", "-s", "3"},
-        {"zzz"},
-        {"pkexec", "acpiconf", "-s", "3"},
-        {"sudo", "-n", "acpiconf", "-s", "3"},
+        {"acpiconf", "-s", "3"}, {"zzz"}, {"pkexec", "acpiconf", "-s", "3"}, {"sudo", "-n", "acpiconf", "-s", "3"},
         {"sudo", "-n", "zzz"},
 #else
         {"systemctl", "suspend"},

@@ -67,7 +67,7 @@ namespace {
   std::optional<double> parseDouble(std::string_view text) {
     double value = 0.0;
     const auto* end = text.data() + text.size();
-    const auto result = std::from_chars(text.data(), end, value);
+    const auto result = StringUtils::fromCharsFloat(text.data(), end, value);
     if (result.ec != std::errc{} || result.ptr != end || !std::isfinite(value)) {
       return std::nullopt;
     }

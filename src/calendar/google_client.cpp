@@ -48,7 +48,7 @@ namespace calendar {
         return std::nullopt;
       }
       if (const auto sys = noctalia::tz::toSystem(local_days{ymd})) {
-        return *sys;
+        return sys;
       }
       return toSystem(sys_days{ymd});
     }
