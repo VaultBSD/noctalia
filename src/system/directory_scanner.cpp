@@ -94,7 +94,9 @@ std::vector<FileEntry> DirectoryScanner::scan(
   }
 
   std::vector<std::size_t> indices(entries.size());
-  std::ranges::iota(indices, std::size_t{0});
+  for (std::size_t i = 0; i < entries.size(); ++i) {
+    indices[i] = i;
+  }
 
   const bool ascending = sortOrder == FileDialogSortOrder::Ascending;
   std::ranges::sort(indices, [&](std::size_t ai, std::size_t bi) {

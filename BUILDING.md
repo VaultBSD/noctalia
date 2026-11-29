@@ -111,7 +111,10 @@ sudo moss pkg add meson gcc clang just \
   jemalloc-devel
 ```
 
-### FreeBSD 15
+### FreeBSD 15 (Experimental)
+
+> [!WARNING]
+> FreeBSD 15 support is experimental. Linux-specific integrations such as systemd/logind, NetworkManager, iwd, BlueZ, and rfkill are unavailable or limited.
 
 Requires FreeBSD 15 (`stable/15` or 15.x with native `<sys/inotify.h>`). Jemalloc is built into FreeBSD's base libc, so no separate jemalloc package is needed.
 

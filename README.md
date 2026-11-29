@@ -64,6 +64,9 @@ Noctalia is a desktop shell, not a full desktop environment. It provides the vis
 
 Source dependencies, distro-specific package commands, build modes, and install layouts live in [BUILDING.md](BUILDING.md).
 
+> [!WARNING]
+> FreeBSD 15 support is experimental. Core shell functionality, Wayland/GLES rendering, IPC, and native FreeBSD system monitoring are supported, while Linux-only integrations (such as systemd/logind, NetworkManager, iwd, BlueZ, and rfkill) are unavailable or limited.
+
 ## Configuration
 
 A ready-to-use starting config with all defaults is at [example.toml](example.toml). The full configuration reference lives in the [documentation site](https://docs.noctalia.dev/noctalia/). The source MDX files are in [`docs/user/`](docs/user/); sync them to a local docs checkout with `tools/sync-docs.sh`.
