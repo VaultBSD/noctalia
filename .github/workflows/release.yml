@@ -32,7 +32,7 @@ jobs:
             printf 'VERSION must contain one non-empty line.\n' >&2
             exit 1
           fi
-          if [[ "$RELEASE_TAG" != "v$version" ]]; then
+          if [[ "$RELEASE_TAG" != "v$version" && "$RELEASE_TAG" != "v$version"-* ]]; then
             printf 'Tag %q does not match VERSION %q.\n' "$RELEASE_TAG" "$version" >&2
             exit 1
           fi
@@ -90,4 +90,8 @@ jobs:
             gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
             exit 0
           fi
-          gh release create "$RELEASE_TAG" --verify-tag --notes-file release_notes.md "${assets[@]}"
+          extra_args=()
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            extra_args+=(--prerelease)
+          fi
+          gh release create "$RELEASE_TAG" --verify-tag "${extra_args[@]}" --notes-file release_notes.md "${assets[@]}"
