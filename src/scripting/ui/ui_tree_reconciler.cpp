@@ -192,7 +192,7 @@ namespace ui {
         const std::string_view alphaText = base.substr(slash + 1);
         base = base.substr(0, slash);
         const auto* end = alphaText.data() + alphaText.size();
-        if (const auto res = std::from_chars(alphaText.data(), end, alpha);
+        if (const auto res = StringUtils::fromCharsFloat(alphaText.data(), end, alpha);
             res.ec != std::errc{} || res.ptr != end || alpha < 0.0F || alpha > 1.0F) {
           kLog.warn(
               "ui node '{}': invalid alpha '{}' in color '{}' for prop '{}' (expected 0.0-1.0)", node.type, alphaText,

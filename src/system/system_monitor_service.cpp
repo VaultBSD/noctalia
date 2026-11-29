@@ -1664,8 +1664,12 @@ std::optional<SystemMonitorService::MemData> SystemMonitorService::readMemoryKb(
   const auto freePages = readSysctlU64("vm.stats.vm.v_free_count");
   const auto inactivePages = readSysctlU64("vm.stats.vm.v_inactive_count");
   const auto laundryPages = readSysctlU64("vm.stats.vm.v_laundry_count").value_or(0);
-  if (!physmem.has_value() || !pageSize.has_value() || !freePages.has_value() || !inactivePages.has_value()
-      || *physmem == 0 || *pageSize == 0) {
+  if (!physmem.has_value()
+      || !pageSize.has_value()
+      || !freePages.has_value()
+      || !inactivePages.has_value()
+      || *physmem == 0
+      || *pageSize == 0) {
     return std::nullopt;
   }
 
@@ -2024,8 +2028,11 @@ SystemMonitorService::readNetBytes() {
 
   std::unordered_map<std::string, NetIfaceBytes> result;
   for (ifaddrs* ifa = ifap; ifa != nullptr; ifa = ifa->ifa_next) {
-    if (ifa->ifa_name == nullptr || ifa->ifa_addr == nullptr || ifa->ifa_addr->sa_family != AF_LINK
-        || (ifa->ifa_flags & IFF_LOOPBACK) != 0 || ifa->ifa_data == nullptr) {
+    if (ifa->ifa_name == nullptr
+        || ifa->ifa_addr == nullptr
+        || ifa->ifa_addr->sa_family != AF_LINK
+        || (ifa->ifa_flags & IFF_LOOPBACK) != 0
+        || ifa->ifa_data == nullptr) {
       continue;
     }
     const auto* data = static_cast<const if_data*>(ifa->ifa_data);

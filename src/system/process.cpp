@@ -946,7 +946,9 @@ namespace process {
     if (command.empty()) {
       return false;
     }
-    return runAsync(std::vector<std::string>{"/bin/sh", kShellExecFlag, command}, std::move(callbacks), std::move(options));
+    return runAsync(
+        std::vector<std::string>{"/bin/sh", kShellExecFlag, command}, std::move(callbacks), std::move(options)
+    );
   }
 
   std::optional<int> launchDetachedTracked(const std::vector<std::string>& args) {
