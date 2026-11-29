@@ -1,6 +1,7 @@
 #include "calendar/calendar_reminders.h"
 
 #include "system/day_night_schedule.h"
+#include "time/timezone.h"
 
 #include <algorithm>
 #include <charconv>
@@ -20,20 +21,15 @@ namespace calendar {
     // Local midnight of the day containing `tp`. Falls back to a UTC-anchored day when the time zone
     // database is unavailable, matching how ical_parser degrades.
     std::optional<local_days> localDayOf(system_clock::time_point tp) {
-      try {
-        return floor<days>(current_zone()->to_local(tp));
-      } catch (const std::exception&) {
-        return std::nullopt;
+      if (const auto local = noctalia::tz::toLocal(tp)) {
+        return floor<days>(*local);
       }
+      return std::nullopt;
     }
 
     std::optional<system_clock::time_point> toSystemLenient(local_seconds lt) {
-      try {
-        // choose::earliest keeps a spring-forward gap time (and a fall-back overlap) from throwing.
-        return time_point_cast<system_clock::duration>(current_zone()->to_sys(lt, choose::earliest));
-      } catch (const std::exception&) {
-        return std::nullopt;
-      }
+      // lenient=true keeps a spring-forward gap time (and a fall-back overlap) from failing.
+      return noctalia::tz::toSystem(lt, true);
     }
 
     // `hhmm` ("HH:MM") local time on `day`, or nullopt when `hhmm` is malformed.

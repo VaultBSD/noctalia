@@ -1,5 +1,6 @@
 #include "compositors/compositor_platform.h"
 #include "config/config_types.h"
+#include "core/files/resource_paths.h"
 #include "core/timer_manager.h"
 #include "system/brightness_service.h"
 #include "tests/test_check.h"
@@ -168,7 +169,9 @@ namespace {
       std::ranges::copy(pattern, directory.begin());
       TEST_CHECK(mkdtemp(directory.data()) != nullptr);
       m_directory = directory.data();
-      fs::create_symlink(fs::read_symlink("/proc/self/exe"), m_directory / "ddcutil");
+      const auto selfExe = paths::executablePath();
+      TEST_CHECK(selfExe.has_value());
+      fs::create_symlink(*selfExe, m_directory / "ddcutil");
       writeFile(m_directory / "mode", mode);
       writeFile(m_directory / "outputs", std::to_string(outputCount));
       m_path = std::make_unique<EnvironmentVariable>("PATH", m_directory.string());

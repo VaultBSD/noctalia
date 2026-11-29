@@ -6,6 +6,9 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#ifdef __FreeBSD__
+#include <sys/sysctl.h>
+#endif
 #include <unistd.h>
 
 namespace {
@@ -153,9 +156,19 @@ namespace {
     const auto wdA = in.watch(fileA, IN_OPEN);
     const auto wdB = in.watch(fileB, IN_OPEN);
 
-    std::ifstream limitFile("/proc/sys/fs/inotify/max_queued_events");
     std::size_t maxQueuedEvents = 0;
+#ifdef __FreeBSD__
+    int sysctlLimit = 0;
+    std::size_t sysctlLen = sizeof(sysctlLimit);
+    const bool limitRead =
+        ::sysctlbyname("vfs.inotify.max_queued_events", &sysctlLimit, &sysctlLen, nullptr, 0) == 0 && sysctlLimit > 0;
+    if (limitRead) {
+      maxQueuedEvents = static_cast<std::size_t>(sysctlLimit);
+    }
+#else
+    std::ifstream limitFile("/proc/sys/fs/inotify/max_queued_events");
     const bool limitRead = static_cast<bool>(limitFile >> maxQueuedEvents) && maxQueuedEvents > 0;
+#endif
 
     // Alternate watch descriptors so adjacent IN_OPEN events are not coalesced.
     bool allOpened = true;

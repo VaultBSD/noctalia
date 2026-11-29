@@ -38,7 +38,12 @@
 #include <set>
 #include <string>
 #include <string_view>
+#ifdef __FreeBSD__
+#include <fcntl.h>
+#include <sys/event.h>
+#else
 #include <sys/epoll.h>
+#endif
 #include <sys/eventfd.h>
 #include <thread>
 #include <unistd.h>
@@ -754,7 +759,7 @@ struct BrightnessService::Impl {
   Inotify m_inotify;
 
   int eventFd = -1;
-  int epollFd = -1;
+  int pollMuxFd = -1;
   std::uint64_t generation = 0;
   std::uint64_t discoveryEpoch = 0;
   BrightnessDdcRetryDelays retryDelays;
@@ -792,8 +797,8 @@ struct BrightnessService::Impl {
       workerThread.join();
     }
     clearBacklightWatches();
-    if (epollFd >= 0) {
-      ::close(epollFd);
+    if (pollMuxFd >= 0) {
+      ::close(pollMuxFd);
     }
     if (eventFd >= 0) {
       ::close(eventFd);
@@ -823,9 +828,27 @@ struct BrightnessService::Impl {
       }
     }
 
-    if (epollFd < 0 && (m_inotify.fd() >= 0 || eventFd >= 0)) {
-      epollFd = epoll_create1(EPOLL_CLOEXEC);
-      if (epollFd < 0) {
+    if (pollMuxFd < 0 && (m_inotify.fd() >= 0 || eventFd >= 0)) {
+#ifdef __FreeBSD__
+      pollMuxFd = kqueuex(KQUEUE_CLOEXEC);
+      if (pollMuxFd < 0) {
+        kLog.warn("kqueue failed, brightness watcher integration degraded");
+        return;
+      }
+
+      auto addFd = [this](int fd) {
+        if (fd < 0) {
+          return;
+        }
+        struct kevent ev{};
+        EV_SET(&ev, static_cast<uintptr_t>(fd), EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, nullptr);
+        if (kevent(pollMuxFd, &ev, 1, nullptr, 0, nullptr) != 0) {
+          kLog.warn("kevent add failed for fd {}", fd);
+        }
+      };
+#else
+      pollMuxFd = epoll_create1(EPOLL_CLOEXEC);
+      if (pollMuxFd < 0) {
         kLog.warn("epoll_create1 failed, brightness watcher integration degraded");
         return;
       }
@@ -837,10 +860,11 @@ struct BrightnessService::Impl {
         epoll_event event{};
         event.events = EPOLLIN;
         event.data.fd = fd;
-        if (epoll_ctl(epollFd, EPOLL_CTL_ADD, fd, &event) != 0) {
+        if (epoll_ctl(pollMuxFd, EPOLL_CTL_ADD, fd, &event) != 0) {
           kLog.warn("epoll_ctl add failed for fd {}", fd);
         }
       };
+#endif
 
       addFd(m_inotify.fd());
       addFd(eventFd);
@@ -1695,9 +1719,23 @@ struct BrightnessService::Impl {
   }
 
   void handlePollEvents() {
-    if (epollFd >= 0) {
+    if (pollMuxFd >= 0) {
+#ifdef __FreeBSD__
+      struct kevent events[8];
+      const timespec zeroTimeout{0, 0};
+      const int count = kevent(pollMuxFd, nullptr, 0, events, 8, &zeroTimeout);
+      for (int i = 0; i < count; ++i) {
+        const int readyFd = static_cast<int>(events[i].ident);
+        if (readyFd == m_inotify.fd()) {
+          handleInotify();
+        } else if (readyFd == eventFd) {
+          drainWorkerEvent();
+          processCompletions();
+        }
+      }
+#else
       epoll_event events[8];
-      const int count = epoll_wait(epollFd, events, 8, 0);
+      const int count = epoll_wait(pollMuxFd, events, 8, 0);
       for (int i = 0; i < count; ++i) {
         if (events[i].data.fd == m_inotify.fd()) {
           handleInotify();
@@ -1706,6 +1744,7 @@ struct BrightnessService::Impl {
           processCompletions();
         }
       }
+#endif
       return;
     }
 
@@ -2228,7 +2267,7 @@ void BrightnessService::setChangeCallback(ChangeCallback callback) { m_impl->cha
 bool BrightnessService::lastChangeWasScheduled() const noexcept { return m_impl->scheduledWriteActive; }
 
 int BrightnessService::watchFd() const noexcept {
-  return m_impl->epollFd >= 0 ? m_impl->epollFd : m_impl->m_inotify.fd();
+  return m_impl->pollMuxFd >= 0 ? m_impl->pollMuxFd : m_impl->m_inotify.fd();
 }
 
 void BrightnessService::dispatchWatch() { m_impl->handlePollEvents(); }

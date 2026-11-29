@@ -63,13 +63,18 @@
 
 #include <chrono>
 #include <cstring>
+#ifdef __FreeBSD__
+#include <malloc_np.h>
+#endif
+#ifdef __GLIBC__
 #include <malloc.h>
 #ifdef NOCTALIA_USE_JEMALLOC
 #include <jemalloc/jemalloc.h>
 #endif
+#endif
 #include <string_view>
 
-#ifdef NOCTALIA_USE_JEMALLOC
+#if defined(NOCTALIA_USE_JEMALLOC) || defined(__FreeBSD__)
 #define NOCTALIA_STRINGIFY_HELPER(x) #x
 #define NOCTALIA_STRINGIFY(x) NOCTALIA_STRINGIFY_HELPER(x)
 #endif
@@ -226,9 +231,9 @@ void Application::run(const std::function<void()>& startupReadyCallback) {
     m_telemetryService.maybeSend(m_configService, m_httpClient, m_wayland);
   });
 
-#ifdef __GLIBC__
+#if defined(__GLIBC__) || defined(__FreeBSD__)
   runStartupPhase("allocator_trim", [] {
-#ifdef NOCTALIA_USE_JEMALLOC
+#if defined(NOCTALIA_USE_JEMALLOC) || defined(__FreeBSD__)
     // jemalloc exports no malloc_trim; purge unused pages in every arena.
     const int purgeResult =
         mallctl("arena." NOCTALIA_STRINGIFY(MALLCTL_ARENAS_ALL) ".purge", nullptr, nullptr, nullptr, 0);

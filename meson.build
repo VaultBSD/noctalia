@@ -19,7 +19,17 @@ cpp = meson.get_compiler('cpp')
 is_libcxx = cpp.get_define('_LIBCPP_VERSION', prefix: '#include <version>' ) != ''
 if is_libcxx
   add_project_arguments('-fexperimental-library', language: 'cpp')
-  add_project_link_arguments('-lc++experimental', language: 'cpp')
+  if cpp.has_link_argument('-lc++experimental')
+    add_project_link_arguments('-lc++experimental', language: 'cpp')
+  endif
+endif
+
+# On FreeBSD, base clang does not search LOCALBASE (/usr/local/include) by default.
+# Use -idirafter so base system headers (e.g. native FreeBSD 15 <sys/inotify.h>)
+# retain priority over port shims like devel/libinotify.
+if host_machine.system() == 'freebsd'
+  add_project_arguments('-idirafter', '/usr/local/include', language: ['c', 'cpp'])
+  add_project_link_arguments('-L/usr/local/lib', language: ['c', 'cpp'])
 endif
 
 # Sanitizers are enabled via meson's built-in -Db_sanitize=address,undefined.
@@ -35,7 +45,7 @@ sanitize = get_option('b_sanitize') != 'none'
 # clampOrdered). The cost is a few precondition branches (not the heavy _GLIBCXX_DEBUG).
 if get_option('buildtype') != 'release'
   if is_libcxx
-    add_project_arguments('-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE', language: 'cpp')
+    add_project_arguments('-U_LIBCPP_HARDENING_MODE', '-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE', language: 'cpp')
   else
     add_project_arguments('-D_GLIBCXX_ASSERTIONS', language: 'cpp')
   endif
@@ -87,13 +97,22 @@ libqalculate_dep    = dependency('libqalculate')
 libxml2_dep         = dependency('libxml-2.0')
 md4c_dep            = dependency('md4c')
 nlohmann_dep        = dependency('nlohmann_json')
-tomlplusplus_dep    = dependency('tomlplusplus')
+tomlplusplus_dep    = dependency('tomlplusplus', include_type: 'system')
+if host_machine.system() == 'freebsd'
+  # FreeBSD's libtomlplusplus.so does not export toml::v3::ex::parse_error RTTI,
+  # causing catch (const toml::parse_error&) across the DSO boundary to terminate.
+  tomlplusplus_dep = declare_dependency(
+    dependencies: [tomlplusplus_dep.partial_dependency(includes: true)],
+    compile_args: ['-DTOML_HEADER_ONLY=1'],
+  )
+endif
 libical_dep         = dependency('libical')
 pam_dep             = cc.find_library('pam')
 dl_dep              = cpp.find_library('dl', required: false)
+threads_dep         = dependency('threads')
 
 jemalloc_option = get_option('jemalloc')
-is_glibc = cpp.get_define('__GLIBC__', prefix: '#include <features.h>') != ''
+is_glibc = cpp.has_header('features.h') and cpp.get_define('__GLIBC__', prefix: '#include <features.h>') != ''
 jemalloc_deps = []
 jemalloc_cpp_args = []
 
@@ -410,7 +429,7 @@ _wlr_ls_h = custom_target('wlr-layer-shell-unstable-v1-client-header',
   output:  'wlr-layer-shell-unstable-v1-client-protocol.h',
   command: [
     'sh', '-c',
-    '"$1" client-header "$2" "$3" && sed -i s/namespace/name_space/g "$3"',
+    '"$1" client-header "$2" "$3.tmp" && sed s/namespace/name_space/g "$3.tmp" > "$3" && rm -f "$3.tmp"',
     '_', wayland_scanner.full_path(), '@INPUT@', '@OUTPUT@',
   ],
 )
@@ -907,6 +926,7 @@ _noctalia_sources = files(
   'src/system/weather_service.cpp',
   'src/time/time_service.cpp',
   'src/time/time_format.cpp',
+  'src/time/timezone.cpp',
   'src/shell/calendar/calendar_view.cpp',
   'src/scripting/ui/pixel_stream_view.cpp',
   'src/scripting/ui/ui_tree_reconciler.cpp',
@@ -1061,6 +1081,7 @@ _noctalia_system_dependencies = [
   tomlplusplus_dep,
   libwebp_dep,
   sndfile_dep,
+  threads_dep,
 ] + jemalloc_deps + (dl_dep.found() ? [dl_dep] : [])
 
 _noctalia_dependencies = _noctalia_system_dependencies + [
