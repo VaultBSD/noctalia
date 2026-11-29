@@ -49,7 +49,7 @@ namespace {
   }
 
   [[nodiscard]] int createAnonymousFile(std::size_t size) {
-#ifdef __linux__
+#if defined(__linux__) || defined(__FreeBSD__)
     const int fd = memfd_create("noctalia-screencopy", MFD_CLOEXEC | MFD_ALLOW_SEALING);
 #else
     const int fd = -1;

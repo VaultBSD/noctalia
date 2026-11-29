@@ -5,6 +5,7 @@
 #include "render/scene/node.h"
 #include "render/scene/rect_node.h"
 #include "time/time_format.h"
+#include "time/timezone.h"
 #include "ui/builders.h"
 #include "ui/palette.h"
 #include "ui/style.h"
@@ -90,17 +91,12 @@ namespace {
       };
     }
 
-    const time_zone* tz = nullptr;
-    try {
-      tz = locate_zone(tzName);
-    } catch (...) {
-    }
-
-    if (tz == nullptr) {
+    const auto localOpt = noctalia::tz::toLocal(now, tzName);
+    if (!localOpt.has_value()) {
       return currentLocalTimeParts("");
     }
 
-    const auto local = tz->to_local(now);
+    const auto local = *localOpt;
     const auto localDays = floor<days>(local);
     hh_mm_ss time{floor<seconds>(local - localDays)};
     return {

@@ -111,6 +111,27 @@ sudo moss pkg add meson gcc clang just \
   jemalloc-devel
 ```
 
+### FreeBSD 15
+
+Requires FreeBSD 15 (`stable/15` or 15.x with native `<sys/inotify.h>`). Jemalloc is built into FreeBSD's base libc, so no separate jemalloc package is needed.
+
+```sh
+sudo pkg install meson ninja just bash pkgconf \
+  wayland wayland-protocols \
+  libglvnd mesa-libs mesa-dri \
+  freetype2 fontconfig \
+  cairo pango harfbuzz \
+  libxkbcommon glib \
+  libsecret libsodium \
+  sdbus-cpp pipewire wireplumber polkit \
+  curl webp libjxl libsndfile librsvg2-rust \
+  libqalculate libxml2 \
+  md4c tomlplusplus libical \
+  nlohmann-json stb evdev-proto upower
+```
+
+To run the full unit and integration test suite (`just test`), also install the matching Python sqlite3 binding (for example, `py312-sqlite3`).
+
 Vendored dependencies, with no system package needed: `Wuffs`, `Luau`, `fzy`, and Material Color Utilities. Packagers who ship these separately can link them with `-Dsystem_libraries=true`; see [PACKAGING.md](PACKAGING.md).
 
 System packages required beyond the Wayland/GL stack: `libwebp` handles WebP decoding and encoding (thumbnails, screenshots), `libjxl` handles JPEG XL decoding and screenshot encoding, `libsndfile` decodes shell sound effects (WAV, FLAC, Ogg/Vorbis, Opus, MP3, and AIFF), and Wuffs handles the other supported raster image formats. `libqalculate` powers the launcher calculator (arithmetic, unit and currency conversion).

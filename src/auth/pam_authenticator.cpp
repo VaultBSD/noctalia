@@ -1,6 +1,7 @@
 #include "auth/pam_authenticator.h"
 
 #include "auth/pam_helper_protocol.h"
+#include "core/files/resource_paths.h"
 #include "core/log.h"
 
 #include <array>
@@ -153,17 +154,10 @@ namespace {
       return envPath;
     }
 
-    std::array<char, PATH_MAX> exe{};
-    const ssize_t n = ::readlink("/proc/self/exe", exe.data(), exe.size() - 1);
-    if (n > 0) {
-      std::string path(exe.data(), static_cast<std::size_t>(n));
-      const auto slash = path.rfind('/');
-      if (slash != std::string::npos) {
-        path.resize(slash + 1);
-        path += kHelperName;
-        if (::access(path.c_str(), X_OK) == 0) {
-          return path;
-        }
+    if (const auto exe = paths::executablePath()) {
+      const auto candidate = exe->parent_path() / kHelperName;
+      if (::access(candidate.c_str(), X_OK) == 0) {
+        return candidate.string();
       }
     }
     if (::access(NOCTALIA_PAM_HELPER, X_OK) == 0) {

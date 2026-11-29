@@ -8,6 +8,7 @@
 #include "net/http_client.h"
 #include "net/uri.h"
 #include "time/time_format.h"
+#include "time/timezone.h"
 
 #include <algorithm>
 #include <charconv>
@@ -46,11 +47,10 @@ namespace calendar {
       if (!ymd.ok()) {
         return std::nullopt;
       }
-      try {
-        return toSystem(time_point_cast<seconds>(current_zone()->to_sys(local_days{ymd})));
-      } catch (...) {
-        return toSystem(sys_days{ymd});
+      if (const auto sys = noctalia::tz::toSystem(local_days{ymd})) {
+        return *sys;
       }
+      return toSystem(sys_days{ymd});
     }
 
     // RFC 3339 "YYYY-MM-DDTHH:MM:SS[.fff](Z|±HH:MM)" -> UTC time_point.

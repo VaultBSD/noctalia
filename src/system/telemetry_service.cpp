@@ -15,6 +15,10 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <string>
+#ifdef __FreeBSD__
+#include <cstdint>
+#include <sys/sysctl.h>
+#endif
 
 namespace {
 
@@ -60,6 +64,15 @@ namespace {
   }
 
   int memoryTotalGb() {
+#ifdef __FreeBSD__
+    std::uint64_t physmem = 0;
+    std::size_t len = sizeof(physmem);
+    if (::sysctlbyname("hw.physmem", &physmem, &len, nullptr, 0) != 0 || physmem == 0) {
+      return 0;
+    }
+    const std::uint64_t kb = physmem / 1024ULL;
+    return static_cast<int>((kb + 524288ULL) / 1048576ULL);
+#else
     std::ifstream file("/proc/meminfo");
     if (!file.is_open()) {
       return 0;
@@ -82,6 +95,7 @@ namespace {
       }
     }
     return 0;
+#endif
   }
 
 } // namespace

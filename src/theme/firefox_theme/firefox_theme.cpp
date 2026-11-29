@@ -3,6 +3,7 @@
 #include "cli/help.h"
 #include "cli/parse.h"
 #include "cli/schema_firefox_theme.h"
+#include "core/files/resource_paths.h"
 #include "core/inotify/inotify.h"
 #include "theme/firefox_theme/css.h"
 #include "theme/firefox_theme/manifest.h"
@@ -68,13 +69,8 @@ namespace noctalia::theme {
     }
 
     std::string selfExePath() {
-      char buf[4096];
-      const ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-      if (n <= 0) {
-        return {};
-      }
-      buf[n] = '\0';
-      return std::string(buf, static_cast<std::size_t>(n));
+      const auto exe = paths::executablePath();
+      return exe.has_value() ? exe->string() : std::string{};
     }
 
     bool setCloexec(int fd) {

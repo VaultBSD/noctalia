@@ -1,9 +1,13 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string_view>
 
 namespace paths {
+
+  // Canonical/absolute path of the running executable, or nullopt if unavailable.
+  std::optional<std::filesystem::path> executablePath();
 
   struct AssetRoots {
     std::filesystem::path application;

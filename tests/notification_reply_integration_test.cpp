@@ -64,9 +64,22 @@ int main() {
   client2->enterEventLoopAsync();
 
   TEST_CHECK(drainUntil(bus, [&] { return introDone.load(); }));
-  TEST_CHECK(introXml.contains(R"(<signal name="NotificationReplied">)"));
-  TEST_CHECK(introXml.contains(R"(<arg type="u" name="id"/>)"));
-  TEST_CHECK(introXml.contains(R"(<arg type="s" name="text"/>)"));
+  const std::string signalHeader = R"(<signal name="NotificationReplied">)";
+  const std::size_t signalStart = introXml.find(signalHeader);
+  TEST_CHECK(signalStart != std::string::npos);
+  const std::size_t signalEnd = introXml.find("</signal>", signalStart);
+  TEST_CHECK(signalEnd != std::string::npos);
+  const std::string_view signalBlock = std::string_view(introXml).substr(signalStart, signalEnd - signalStart);
+  std::size_t argU = signalBlock.find(R"(<arg type="u" name="id"/>)");
+  if (argU == std::string_view::npos) {
+    argU = signalBlock.find(R"(<arg type="u"/>)");
+  }
+  TEST_CHECK(argU != std::string_view::npos);
+  std::size_t argS = signalBlock.find(R"(<arg type="s" name="text"/>)", argU);
+  if (argS == std::string_view::npos) {
+    argS = signalBlock.find(R"(<arg type="s"/>)", argU);
+  }
+  TEST_CHECK(argS != std::string_view::npos);
 
   // Register signal listeners on both clients
   std::atomic<bool> client1Replied{false};

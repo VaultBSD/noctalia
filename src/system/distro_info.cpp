@@ -153,6 +153,15 @@ std::string osAgeLabel() {
   std::uint64_t oldest = 0;
 
   for (const char* path : {"/", "/etc", "/var", "/home"}) {
+#ifdef __FreeBSD__
+    struct stat st{};
+    if (lstat(path, &st) == 0 && st.st_birthtime > 0) {
+      const auto birth = static_cast<std::uint64_t>(st.st_birthtime);
+      if (oldest == 0 || birth < oldest) {
+        oldest = birth;
+      }
+    }
+#else
     struct statx sx{};
     if (statx(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW, STATX_BTIME, &sx) == 0
         && (sx.stx_mask & STATX_BTIME) != 0
@@ -162,6 +171,7 @@ std::string osAgeLabel() {
         oldest = birth;
       }
     }
+#endif
   }
 
   if (oldest == 0) {
@@ -169,6 +179,11 @@ std::string osAgeLabel() {
     if (stat("/etc/machine-id", &st) == 0 && st.st_mtime > 0) {
       oldest = static_cast<std::uint64_t>(st.st_mtime);
     }
+#ifdef __FreeBSD__
+    else if (stat("/etc/hostid", &st) == 0 && st.st_mtime > 0) {
+      oldest = static_cast<std::uint64_t>(st.st_mtime);
+    }
+#endif
   }
 
   if (oldest == 0) {
@@ -219,6 +234,13 @@ std::string hostName() {
 }
 
 std::optional<std::chrono::seconds> systemUptime() {
+#ifdef __FreeBSD__
+  struct timespec ts{};
+  if (::clock_gettime(CLOCK_UPTIME, &ts) == 0 && ts.tv_sec >= 0) {
+    return std::chrono::seconds{static_cast<std::int64_t>(ts.tv_sec)};
+  }
+  return std::nullopt;
+#else
   std::ifstream in{"/proc/uptime"};
   double up = 0.0;
   double idleDummy = 0.0;
@@ -226,4 +248,5 @@ std::optional<std::chrono::seconds> systemUptime() {
     return std::chrono::seconds{static_cast<std::int64_t>(up)};
   }
   return std::nullopt;
+#endif
 }

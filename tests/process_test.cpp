@@ -67,7 +67,7 @@ namespace {
     options.timeout = std::chrono::seconds(2);
     options.maxOutputBytes = 3;
 
-    TEST_CHECK(process::runAsync({"/bin/sh", "-lc", "printf abcdef; printf XYZ >&2"}, std::move(callbacks), options));
+    TEST_CHECK(process::runAsync({"/bin/sh", "-c", "printf abcdef; printf XYZ >&2"}, std::move(callbacks), options));
 
     std::unique_lock lock(mutex);
     TEST_CHECK(cv.wait_for(lock, std::chrono::seconds(5), [&] { return completed; }));
@@ -168,7 +168,7 @@ namespace {
     options.env.push_back({"NOCTALIA_PROCESS_UNSET_TEST", std::nullopt});
 
     const auto result = process::runSync(
-        {"/bin/sh", "-lc", R"(printf '%s/%s' "$NOCTALIA_PROCESS_SET_TEST" "${NOCTALIA_PROCESS_UNSET_TEST-unset}")"},
+        {"/bin/sh", "-c", R"(printf '%s/%s' "$NOCTALIA_PROCESS_SET_TEST" "${NOCTALIA_PROCESS_UNSET_TEST-unset}")"},
         options
     );
     ::unsetenv("NOCTALIA_PROCESS_UNSET_TEST");
@@ -332,6 +332,7 @@ namespace {
     TEST_CHECK(received == "READY=1");
   }
 
+#ifdef __linux__
   void notifyServiceReadySendsToAbstractSocket() {
     const std::string address = "@noctalia-notify-test-" + std::to_string(::getpid());
     NotifyListener listener(address);
@@ -339,6 +340,7 @@ namespace {
     TEST_CHECK(process::notifyServiceReady(address));
     TEST_CHECK(listener.receive() == "READY=1");
   }
+#endif
 
   void notifyServiceReadyHandlesMissingAndInvalidSockets() {
     // An empty socket path is a successful no-op.
@@ -386,7 +388,9 @@ int main() {
   commandExistsRejectsDirectories();
   cgroupDetectsSystemdUserManager();
   notifyServiceReadySendsToPathSocket();
+#ifdef __linux__
   notifyServiceReadySendsToAbstractSocket();
+#endif
   notifyServiceReadyHandlesMissingAndInvalidSockets();
   directSystemdServiceRequiresMatchingExecPid();
   return 0;
