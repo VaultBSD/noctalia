@@ -36,6 +36,10 @@
 #define NOCTALIA_MODEM_IMPL FreebsdModemStubImpl
 #endif
 
+#ifndef NOCTALIA_BACKLIGHT_BACKEND_IMPL
+#define NOCTALIA_BACKLIGHT_BACKEND_IMPL FreebsdBacklightBackendImpl
+#endif
+
 #ifndef NOCTALIA_HAS_LOGIND
 #define NOCTALIA_HAS_LOGIND 0
 #endif
@@ -80,6 +84,10 @@
 
 #ifndef NOCTALIA_MODEM_IMPL
 #define NOCTALIA_MODEM_IMPL ModemManagerImpl
+#endif
+
+#ifndef NOCTALIA_BACKLIGHT_BACKEND_IMPL
+#define NOCTALIA_BACKLIGHT_BACKEND_IMPL LinuxSysfsBacklightBackendImpl
 #endif
 
 #ifndef NOCTALIA_HAS_LOGIND

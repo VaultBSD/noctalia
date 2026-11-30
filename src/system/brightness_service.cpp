@@ -9,6 +9,7 @@
 #include "dbus/system_bus.h"
 #include "ipc/ipc_arg_parse.h"
 #include "ipc/ipc_service.h"
+#include "system/backlight_backend.h"
 #include "system/day_night_schedule.h"
 #include "system/process.h"
 #include "util/string_utils.h"
@@ -56,8 +57,7 @@ namespace {
 
   constexpr Logger kLog("brightness");
   constexpr float kDefaultBrightnessStep = 0.05F;
-
-  namespace fs = std::filesystem;
+  constexpr std::chrono::seconds kBacklightPollInterval{2};
 
   constexpr std::chrono::milliseconds kDdcDetectTimeout{15000};
   constexpr std::chrono::milliseconds kDdcQueryTimeout{10000};
@@ -73,8 +73,7 @@ namespace {
     BrightnessDisplay pub;
     RuntimeBackend backend = RuntimeBackend::Backlight;
     int maxRaw = 0;
-    std::string backlightName;
-    std::string sysfsPath;
+    BacklightDeviceInfo backlightDevice;
     std::string connectorName;
     int inotifyWd = -1;
 
@@ -169,25 +168,11 @@ namespace {
     return out;
   }
 
-  int readSysfsInt(const std::string& path) {
-    std::ifstream file(path);
-    int value = -1;
-    if (file.is_open()) {
-      file >> value;
-    }
-    return value;
-  }
-
   float normalizedBrightness(int currentRaw, int maxRaw) {
     if (currentRaw < 0 || maxRaw <= 0) {
       return 0.0F;
     }
     return std::clamp(static_cast<float>(currentRaw) / static_cast<float>(maxRaw), 0.0F, 1.0F);
-  }
-
-  float readBacklightBrightness(const std::string& sysfsPath, int maxRaw) {
-    const int requested = readSysfsInt(sysfsPath + "/brightness");
-    return normalizedBrightness(requested, maxRaw);
   }
 
   const WaylandOutput* findOutputByConnector(const WaylandConnection& wayland, std::string_view connectorName) {
@@ -240,15 +225,6 @@ namespace {
     return std::nullopt;
   }
 
-  // Returns the sysfs device name from either a bare name ("intel_backlight") or a path.
-  std::string_view extractBacklightDeviceName(std::string_view deviceSpec) {
-    const auto lastSlash = deviceSpec.rfind('/');
-    if (lastSlash != std::string_view::npos) {
-      return deviceSpec.substr(lastSlash + 1);
-    }
-    return deviceSpec;
-  }
-
   void applyOutputMetadata(BrightnessDisplay& display, const WaylandOutput& output) {
     display.label = output.description.empty() ? output.connectorName : output.description;
     display.physicalWidth = output.width;
@@ -267,82 +243,6 @@ namespace {
       display.label = output.connectorName;
     }
     return display;
-  }
-
-  struct BacklightConnectorResolution {
-    std::string connectorName;
-    bool exactDrmMatch = false;
-  };
-
-  std::string readBacklightType(const std::string& sysfsPath) {
-    std::ifstream file(sysfsPath + "/type");
-    std::string type;
-    if (!file.is_open()) {
-      return {};
-    }
-    std::getline(file, type);
-    return StringUtils::toLower(StringUtils::trim(type));
-  }
-
-  BacklightConnectorResolution
-  resolveBacklightConnector(const std::string& sysfsPath, const WaylandConnection& wayland) {
-    std::error_code ec;
-
-    const auto devicePath = fs::canonical(sysfsPath + "/device", ec);
-    if (ec) {
-      return {};
-    }
-
-    const std::string devicePathStr = devicePath.string();
-    const std::string drmClassPath = "/sys/class/drm";
-    DIR* dir = ::opendir(drmClassPath.c_str());
-    if (dir == nullptr) {
-      return {};
-    }
-
-    std::string match;
-    while (auto* entry = ::readdir(dir)) {
-      const std::string name = entry->d_name;
-      if (!name.contains('-')) {
-        continue;
-      }
-
-      const auto dashPos = name.find('-');
-      if (dashPos == std::string::npos) {
-        continue;
-      }
-
-      const std::string connector = name.substr(dashPos + 1);
-      if (findOutputByConnector(wayland, connector) == nullptr) {
-        continue;
-      }
-
-      const auto drmConnectorPath = fs::canonical(fs::path(drmClassPath) / name, ec);
-      if (ec) {
-        continue;
-      }
-
-      const std::string drmConnectorStr = drmConnectorPath.string();
-      if (devicePathStr == drmConnectorStr || devicePathStr.starts_with(drmConnectorStr + "/")) {
-        match = connector;
-        break;
-      }
-    }
-    ::closedir(dir);
-
-    if (!match.empty()) {
-      return {.connectorName = match, .exactDrmMatch = true};
-    }
-
-    if (match.empty()) {
-      for (const auto& output : wayland.outputs()) {
-        if (output.connectorName.starts_with("eDP")) {
-          return {.connectorName = output.connectorName, .exactDrmMatch = false};
-        }
-      }
-    }
-
-    return {};
   }
 
   int backlightTypeRank(std::string_view type) {
@@ -385,8 +285,8 @@ namespace {
       return nextTypeRank < currentTypeRank;
     }
 
-    const int currentPenalty = backlightNamePenalty(current.display.backlightName);
-    const int nextPenalty = backlightNamePenalty(next.display.backlightName);
+    const int currentPenalty = backlightNamePenalty(current.display.backlightDevice.name);
+    const int nextPenalty = backlightNamePenalty(next.display.backlightDevice.name);
     if (currentPenalty != nextPenalty) {
       return nextPenalty < currentPenalty;
     }
@@ -395,7 +295,7 @@ namespace {
       return next.display.maxRaw > current.display.maxRaw;
     }
 
-    return next.display.backlightName < current.display.backlightName;
+    return next.display.backlightDevice.name < current.display.backlightDevice.name;
   }
 
   sdbus::ObjectPath resolveSessionPath(sdbus::IConnection& connection) {
@@ -753,6 +653,7 @@ struct BrightnessService::Impl {
   std::optional<double> resolvedLongitude;
 
   Timer m_scheduleTimer;
+  Timer m_backlightPollTimer;
 
   std::unique_ptr<sdbus::IProxy> sessionProxy;
   sdbus::ObjectPath sessionPath;
@@ -979,6 +880,7 @@ struct BrightnessService::Impl {
   }
 
   void clearBacklightWatches() {
+    m_backlightPollTimer.stop();
     if (m_inotify.fd() >= 0) {
       for (auto& display : internals) {
         if (display.inotifyWd >= 0) {
@@ -990,6 +892,44 @@ struct BrightnessService::Impl {
     std::erase_if(internals, [](const DisplayInternal& display) {
       return display.backend == RuntimeBackend::Backlight;
     });
+  }
+
+  bool hasPollOnlyBacklights() const noexcept {
+    return std::ranges::any_of(internals, [](const DisplayInternal& display) {
+      return display.backend == RuntimeBackend::Backlight && display.backlightDevice.watchPath.empty();
+    });
+  }
+
+  void armBacklightPollTimerIfNeeded() {
+    if (!hasPollOnlyBacklights()) {
+      m_backlightPollTimer.stop();
+      return;
+    }
+    m_backlightPollTimer.start(kBacklightPollInterval, [this] {
+      pollBacklightsWithoutInotify();
+      armBacklightPollTimerIfNeeded();
+    });
+  }
+
+  void pollBacklightsWithoutInotify() {
+    bool changed = false;
+    for (auto& display : internals) {
+      if (display.backend != RuntimeBackend::Backlight || !display.backlightDevice.watchPath.empty()) {
+        continue;
+      }
+      const auto updated = ActiveBacklightBackend::readBrightness(display.backlightDevice);
+      if (!updated.has_value()) {
+        continue;
+      }
+      if (std::abs(*updated - display.pub.brightness) > 0.001F) {
+        display.pub.brightness = *updated;
+        syncPublicDisplay(display);
+        changed = true;
+      }
+    }
+    if (changed && changeCallback) {
+      changeCallback();
+    }
   }
 
   void removeDdcDisplays() {
@@ -1007,42 +947,31 @@ struct BrightnessService::Impl {
   }
 
   void enumerateBacklights() {
-    if constexpr (!noctalia::platform::kHasSysfsBacklight) {
+    if constexpr (!ActiveBacklightBackend::kSupported) {
       return;
     }
-    const std::string backlightDir = "/sys/class/backlight";
-    DIR* dir = ::opendir(backlightDir.c_str());
-    if (dir == nullptr) {
-      kLog.debug("no /sys/class/backlight directory");
+
+    auto discovered = ActiveBacklightBackend::enumeratePanelDevices(wayland);
+    if (discovered.empty()) {
+      m_backlightPollTimer.stop();
       return;
     }
 
     std::unordered_map<std::string, BacklightCandidate> bestByConnector;
-    while (auto* entry = ::readdir(dir)) {
-      const std::string name = entry->d_name;
-      if (name == "." || name == "..") {
-        continue;
-      }
-
-      const std::string path = std::format("{}/{}", backlightDir, name);
-      const int maxBrightness = readSysfsInt(path + "/max_brightness");
-      if (maxBrightness <= 0) {
-        continue;
-      }
-
-      BacklightConnectorResolution resolution = resolveBacklightConnector(path, wayland);
-      std::string connectorName = resolution.connectorName;
+    for (auto& dev : discovered) {
+      std::string connectorName = dev.connectorName;
       const WaylandOutput* output = findOutputByConnector(wayland, connectorName);
+      bool exactDrmMatch = dev.exactDrmMatch;
 
-      // Honor an explicit output-to-backlight mapping when automatic DRM/sysfs connector discovery fails.
-      if (!resolution.exactDrmMatch || connectorName.empty() || output == nullptr) {
+      // Honor an explicit output-to-backlight mapping when automatic DRM connector discovery fails.
+      if (!exactDrmMatch || connectorName.empty() || output == nullptr) {
         for (const auto& candidateOutput : wayland.outputs()) {
           if (!candidateOutput.done || candidateOutput.connectorName.empty()) {
             continue;
           }
 
           const auto explicitDevice = backlightDeviceForOutput(activeConfig, &candidateOutput);
-          if (!explicitDevice.has_value() || extractBacklightDeviceName(*explicitDevice) != name) {
+          if (!explicitDevice.has_value() || !dev.matchesSpec(*explicitDevice)) {
             continue;
           }
 
@@ -1055,14 +984,14 @@ struct BrightnessService::Impl {
 
           connectorName = candidateOutput.connectorName;
           output = &candidateOutput;
-          resolution.exactDrmMatch = false;
-          kLog.info("using explicitly configured backlight '{}' for connector {}", name, connectorName);
+          exactDrmMatch = false;
+          kLog.info("using explicitly configured backlight '{}' for connector {}", dev.name, connectorName);
           break;
         }
       }
 
       if (connectorName.empty() || output == nullptr) {
-        kLog.debug("skipping backlight '{}' because it could not be matched to an active output", name);
+        kLog.debug("skipping backlight '{}' because it could not be matched to an active output", dev.name);
         continue;
       }
 
@@ -1072,9 +1001,9 @@ struct BrightnessService::Impl {
       }
 
       if (const auto explicitDevice = backlightDeviceForOutput(activeConfig, output); explicitDevice.has_value()) {
-        if (extractBacklightDeviceName(*explicitDevice) != name) {
+        if (!dev.matchesSpec(*explicitDevice)) {
           kLog.debug(
-              "skipping backlight '{}' for connector {} (explicit device '{}' configured)", name, connectorName,
+              "skipping backlight '{}' for connector {} (explicit device '{}' configured)", dev.name, connectorName,
               *explicitDevice
           );
           continue;
@@ -1083,30 +1012,27 @@ struct BrightnessService::Impl {
 
       DisplayInternal display;
       display.backend = RuntimeBackend::Backlight;
-      display.maxRaw = maxBrightness;
-      display.backlightName = name;
-      display.sysfsPath = path;
+      display.maxRaw = dev.maxRaw;
       display.connectorName = connectorName;
-      display.pub.id = !connectorName.empty() ? connectorName : name;
-      display.pub.brightness = readBacklightBrightness(path, maxBrightness);
-
-      if (output != nullptr) {
-        applyOutputMetadata(display.pub, *output);
-      }
+      display.pub.id = !connectorName.empty() ? connectorName : dev.name;
+      display.pub.brightness = dev.currentBrightness;
+      applyOutputMetadata(display.pub, *output);
       if (display.pub.label.empty()) {
-        display.pub.label = !connectorName.empty() ? connectorName : name;
+        display.pub.label = !connectorName.empty() ? connectorName : dev.name;
       }
 
-      const std::string backlightType = readBacklightType(path);
+      const std::string backlightType = dev.type;
+      const std::string deviceName = dev.name;
+      display.backlightDevice = std::move(dev);
 
       kLog.info(
-          "found backlight candidate '{}' type='{}' current={:.0F}% connector={} match={}", name, backlightType,
+          "found backlight candidate '{}' type='{}' current={:.0F}% connector={} match={}", deviceName, backlightType,
           display.pub.brightness * 100.0F, display.connectorName.empty() ? "(none)" : display.connectorName,
-          resolution.exactDrmMatch ? "exact" : "fallback"
+          exactDrmMatch ? "exact" : "fallback"
       );
       BacklightCandidate candidate{
           .display = std::move(display),
-          .exactDrmMatch = resolution.exactDrmMatch,
+          .exactDrmMatch = exactDrmMatch,
           .type = backlightType,
       };
 
@@ -1119,18 +1045,16 @@ struct BrightnessService::Impl {
       if (isBetterBacklightCandidate(it->second, candidate)) {
         kLog.info(
             "preferring backlight '{}' over '{}' for connector {} (type='{}' exact={})",
-            candidate.display.backlightName, it->second.display.backlightName, connectorName, candidate.type,
-            candidate.exactDrmMatch
+            candidate.display.backlightDevice.name, it->second.display.backlightDevice.name, connectorName,
+            candidate.type, candidate.exactDrmMatch
         );
         it->second = std::move(candidate);
       }
     }
 
-    ::closedir(dir);
-
     for (auto& [connector, candidate] : bestByConnector) {
-      if (m_inotify.fd() >= 0) {
-        const std::string watchPath = candidate.display.sysfsPath + "/brightness";
+      if (m_inotify.fd() >= 0 && !candidate.display.backlightDevice.watchPath.empty()) {
+        const std::string& watchPath = candidate.display.backlightDevice.watchPath;
         const auto wd = m_inotify.watch(watchPath.c_str(), IN_MODIFY);
         if (!wd.has_value()) {
           kLog.debug("inotify_add_watch failed for {}", watchPath);
@@ -1139,11 +1063,13 @@ struct BrightnessService::Impl {
         }
       }
       kLog.info(
-          "selected backlight '{}' type='{}' connector={} match={}", candidate.display.backlightName, candidate.type,
-          connector, candidate.exactDrmMatch ? "exact" : "fallback"
+          "selected backlight '{}' type='{}' connector={} match={}", candidate.display.backlightDevice.name,
+          candidate.type, connector, candidate.exactDrmMatch ? "exact" : "fallback"
       );
       internals.push_back(std::move(candidate.display));
     }
+
+    armBacklightPollTimerIfNeeded();
   }
 
   std::set<std::string> ddcConnectors() const {
@@ -1514,7 +1440,8 @@ struct BrightnessService::Impl {
 
   void setBacklightBrightness(DisplayInternal& display, float value) {
     const auto rawValue = static_cast<std::uint32_t>(std::round(value * static_cast<float>(display.maxRaw)));
-    const std::string& backlightName = display.backlightName.empty() ? display.pub.id : display.backlightName;
+    const std::string& backlightName =
+        display.backlightDevice.name.empty() ? display.pub.id : display.backlightDevice.name;
     if (sessionProxy != nullptr) {
       try {
         sessionProxy->callMethod("SetBrightness")
@@ -1530,28 +1457,19 @@ struct BrightnessService::Impl {
         kLog.warn("SetBrightness failed for '{}' via '{}': {}", display.pub.id, backlightName, e.what());
       }
     }
-    writeSysfsBacklight(display, rawValue);
-  }
-
-  bool writeSysfsBacklight(DisplayInternal& display, std::uint32_t rawValue) {
-    const std::string brightnessPath = display.sysfsPath + "/brightness";
-    std::ofstream file(brightnessPath);
-    if (!file.is_open()) {
-      kLog.warn("cannot open sysfs brightness file '{}'", brightnessPath);
-      return false;
+    if (!ActiveBacklightBackend::writeRawBrightness(display.backlightDevice, rawValue)) {
+      return;
     }
-    file << rawValue;
-    file.close();
-    if (file.fail()) {
-      kLog.warn("failed to write brightness to '{}'", brightnessPath);
-      return false;
+    std::optional<float> actual;
+    if (!display.backlightDevice.discreteLevels.empty()) {
+      actual = ActiveBacklightBackend::readBrightness(display.backlightDevice);
     }
-    display.pub.brightness = static_cast<float>(rawValue) / static_cast<float>(display.maxRaw);
+    display.pub.brightness =
+        actual.value_or(std::clamp(static_cast<float>(rawValue) / static_cast<float>(display.maxRaw), 0.0F, 1.0F));
     syncPublicDisplay(display);
     if (changeCallback) {
       changeCallback();
     }
-    return true;
   }
 
   void setDdcBrightness(DisplayInternal& display, float value) {
@@ -1977,9 +1895,9 @@ struct BrightnessService::Impl {
           continue;
         }
 
-        const float newBrightness = readBacklightBrightness(display.sysfsPath, display.maxRaw);
-        if (std::abs(newBrightness - display.pub.brightness) > 0.001F) {
-          display.pub.brightness = newBrightness;
+        const auto updated = ActiveBacklightBackend::readBrightness(display.backlightDevice);
+        if (updated.has_value() && std::abs(*updated - display.pub.brightness) > 0.001F) {
+          display.pub.brightness = *updated;
           syncPublicDisplay(display);
           changed = true;
         }
@@ -2249,24 +2167,16 @@ void BrightnessService::registerIpc(IpcService& ipc, const std::function<void(Ba
   ipc.bind(
       noctalia::cli::msg::brightnessListBacklightDevices,
       [](const std::string& /*args*/) -> std::string {
-        if constexpr (!noctalia::platform::kHasSysfsBacklight) {
-          return "error: no backlight devices available\n";
-        }
-        const std::string backlightDir = "/sys/class/backlight";
-        DIR* dir = ::opendir(backlightDir.c_str());
-        if (dir == nullptr) {
+        const auto names = ActiveBacklightBackend::listDeviceNames();
+        if (names.empty()) {
           return "error: no backlight devices available\n";
         }
         std::string result;
-        while (auto* entry = ::readdir(dir)) {
-          const std::string name = entry->d_name;
-          if (name == "." || name == "..") {
-            continue;
-          }
-          result += name + "\n";
+        for (const auto& name : names) {
+          result += name;
+          result += '\n';
         }
-        ::closedir(dir);
-        return result.empty() ? "error: no backlight devices available\n" : result;
+        return result;
       },
       IpcService::HandlerOptions{.actionEditorVisibility = IpcService::ActionEditorVisibility::Hidden}
   );
