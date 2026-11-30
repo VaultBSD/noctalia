@@ -319,6 +319,9 @@ wayland_protos_dir = wayland_protos_dep.get_variable('pkgdatadir')
 
 # ── Compile arguments ─────────────────────────────────────────────────────────
 pam_service = get_option('pam_service')
+if pam_service == 'auto'
+  pam_service = host_machine.system() == 'freebsd' ? 'system' : 'login'
+endif
 if pam_service == '' or pam_service.contains('/') or pam_service.contains('"') or pam_service.contains('\\')
   error('pam_service must be a plain PAM service name, got "@0@"'.format(pam_service))
 endif
@@ -512,6 +515,7 @@ _noctalia_sources = files(
   'src/dbus/network/network_manager_service.cpp',
   'src/dbus/network/network_secret_agent.cpp',
   'src/dbus/network/network_secret_keyring.cpp',
+  'src/dbus/network/network_service_factory.cpp',
   'src/dbus/network/vpn_auth_dialog.cpp',
   'src/dbus/network/wpa_supplicant_service.cpp',
   'src/dbus/polkit/polkit_agent.cpp',
@@ -571,6 +575,7 @@ _noctalia_sources = files(
   'src/pipewire/privacy_filter.cpp',
   'src/pipewire/pipewire_spectrum.cpp',
   'src/pipewire/sound_player.cpp',
+  'src/platform/freebsd/freebsd_accounts_impl.cpp',
   'src/scripting/luau_host.cpp',
   'src/scripting/plugin_catalog.cpp',
   'src/scripting/plugin_file_cache.cpp',
@@ -1358,6 +1363,7 @@ if build_tests
     'plugin_source_locks',
     'plugin_source_paths',
     'pixel_stream_client',
+    'platform_service',
     'scheme',
     'screenshot_region_badge',
     'screenshot_ipc_request',

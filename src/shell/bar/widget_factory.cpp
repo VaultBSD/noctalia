@@ -3,6 +3,10 @@
 #include "compositors/compositor_platform.h"
 #include "config/config_service.h"
 #include "core/log.h"
+#include "dbus/bluetooth/bluetooth_service.h"
+#include "dbus/modem/modem_manager_service.h"
+#include "dbus/network/network_service_factory.h"
+#include "dbus/power/power_profiles_service.h"
 #include "shell/bar/widgets/active_window_widget.h"
 #include "shell/bar/widgets/active_window_widget_definition.h"
 #include "shell/bar/widgets/audio_visualizer_widget.h"
@@ -170,6 +174,11 @@ std::unique_ptr<Widget> WidgetFactory::create(
             );
           }},
       {"bluetooth", [](const WidgetFactory& f, const BuiltinWidgetContext& context) {
+            if constexpr (!BluetoothService::kSupported) {
+              if (f.m_bluetooth == nullptr) {
+                return std::unique_ptr<Widget>{};
+              }
+            }
             return createWidget<BluetoothWidget>(
                 context.contentScale, f.m_bluetooth, context.output,
                 bluetoothWidgetDefinition().resolve(context.config, context.settingContext)
@@ -244,6 +253,11 @@ std::unique_ptr<Widget> WidgetFactory::create(
             );
           }},
       {"network", [](const WidgetFactory& f, const BuiltinWidgetContext& context) {
+            if constexpr (!NetworkServiceFactory::kSupported && !ModemManagerService::kSupported) {
+              if (f.m_network == nullptr && f.m_modem == nullptr) {
+                return std::unique_ptr<Widget>{};
+              }
+            }
             return createWidget<NetworkWidget>(
                 context.contentScale, f.m_network, f.m_externalIp, f.m_sysmon, f.m_modem, context.output,
                 networkWidgetDefinition().resolve(context.config, context.settingContext)
@@ -259,6 +273,11 @@ std::unique_ptr<Widget> WidgetFactory::create(
             );
           }},
       {"power_profile", [](const WidgetFactory& f, const BuiltinWidgetContext& context) {
+            if constexpr (!PowerProfilesService::kSupported) {
+              if (f.m_powerProfiles == nullptr) {
+                return std::unique_ptr<Widget>{};
+              }
+            }
             return createWidget<PowerProfileWidget>(context.contentScale, f.m_powerProfiles);
           }},
       {"privacy", [](const WidgetFactory& f, const BuiltinWidgetContext& context) {

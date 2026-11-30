@@ -143,7 +143,7 @@ std::span<const std::string_view> powerProfileOrder() {
   return kOrder;
 }
 
-PowerProfilesService::PowerProfilesService(SystemBus& bus) : m_bus(bus) {
+UpowerPowerProfilesImpl::UpowerPowerProfilesImpl(SystemBus& bus) : m_bus(bus) {
   m_proxy = sdbus::createProxy(m_bus.connection(), kPowerProfilesBusName, kPowerProfilesObjectPath);
 
   m_proxy->uponSignal("PropertiesChanged")
@@ -174,11 +174,11 @@ PowerProfilesService::PowerProfilesService(SystemBus& bus) : m_bus(bus) {
   refresh();
 }
 
-PowerProfilesService::~PowerProfilesService() { m_lifetimeToken.reset(); }
+UpowerPowerProfilesImpl::~UpowerPowerProfilesImpl() { m_lifetimeToken.reset(); }
 
-void PowerProfilesService::setChangeCallback(ChangeCallback callback) { m_changeCallback = std::move(callback); }
+void UpowerPowerProfilesImpl::setChangeCallback(ChangeCallback callback) { m_changeCallback = std::move(callback); }
 
-void PowerProfilesService::refresh() {
+void UpowerPowerProfilesImpl::refresh() {
   if (m_refreshInFlight) {
     m_refreshQueued = true;
     return;
@@ -221,7 +221,7 @@ void PowerProfilesService::refresh() {
   }
 }
 
-bool PowerProfilesService::setActiveProfile(std::string_view profile) {
+bool UpowerPowerProfilesImpl::setActiveProfile(std::string_view profile) {
   if (profile.empty()) {
     return false;
   }
@@ -258,7 +258,7 @@ bool PowerProfilesService::setActiveProfile(std::string_view profile) {
   return true;
 }
 
-bool PowerProfilesService::cycleActiveProfile(int direction) {
+bool UpowerPowerProfilesImpl::cycleActiveProfile(int direction) {
   const std::vector<std::string_view> seq = cycleSequenceFor(profiles(), activeProfile());
   if (seq.empty()) {
     return false;
@@ -279,7 +279,7 @@ bool PowerProfilesService::cycleActiveProfile(int direction) {
   return setActiveProfile(seq[static_cast<std::size_t>(target)]);
 }
 
-PowerProfilesChangeOrigin PowerProfilesService::consumeActiveProfileChangeOrigin(std::string_view profile) {
+PowerProfilesChangeOrigin UpowerPowerProfilesImpl::consumeActiveProfileChangeOrigin(std::string_view profile) {
   if (!m_pendingLocalActiveProfile.has_value()) {
     return PowerProfilesChangeOrigin::External;
   }
@@ -288,7 +288,7 @@ PowerProfilesChangeOrigin PowerProfilesService::consumeActiveProfileChangeOrigin
   return matchesLocalRequest ? PowerProfilesChangeOrigin::Noctalia : PowerProfilesChangeOrigin::External;
 }
 
-void PowerProfilesService::emitChangedIfNeeded(PowerProfilesState next, bool stateSnapshot) {
+void UpowerPowerProfilesImpl::emitChangedIfNeeded(PowerProfilesState next, bool stateSnapshot) {
   if (stateSnapshot && next.profiles.empty() && !m_state.profiles.empty()) {
     next.profiles = m_state.profiles;
   }
@@ -309,7 +309,7 @@ void PowerProfilesService::emitChangedIfNeeded(PowerProfilesState next, bool sta
   }
 }
 
-void PowerProfilesService::registerIpc(IpcService& ipc, const StateFeedbackCallback& stateFeedback) {
+void UpowerPowerProfilesImpl::registerIpc(IpcService& ipc, const StateFeedbackCallback& stateFeedback) {
   ipc.bind(noctalia::cli::msg::powerSet, [this, stateFeedback](const std::string& args) -> std::string {
     const std::string profile = StringUtils::trim(args);
     if (profile.empty()) {

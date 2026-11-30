@@ -9,6 +9,7 @@
 #include "core/input/key_chord.h"
 #include "core/input/keybind_matcher.h"
 #include "core/log.h"
+#include "core/platform_backends.h"
 #include "core/random.h"
 #include "ext-session-lock-v1-client-protocol.h"
 #include "i18n/i18n.h"
@@ -125,17 +126,19 @@ bool LockScreen::initialize(
   m_compositorPlatform = compositorPlatform;
   m_user = PamAuthenticator::currentUsername();
 
-  if (m_systemBus != nullptr) {
-    m_fingerprint = std::make_unique<FingerprintAuthenticator>(*m_systemBus);
-    m_fingerprint->setAuthenticatedCallback([this] {
-      m_status = i18n::tr("lockscreen.unlocked");
-      m_statusIsError = false;
-      updatePromptOnSurfaces();
-      unlock();
-    });
-    m_fingerprint->setStatusCallback([this](const std::string& message, bool isError) {
-      handleFingerprintStatus(message, isError);
-    });
+  if constexpr (noctalia::platform::kHasFprintd) {
+    if (m_systemBus != nullptr) {
+      m_fingerprint = std::make_unique<FingerprintAuthenticator>(*m_systemBus);
+      m_fingerprint->setAuthenticatedCallback([this] {
+        m_status = i18n::tr("lockscreen.unlocked");
+        m_statusIsError = false;
+        updatePromptOnSurfaces();
+        unlock();
+      });
+      m_fingerprint->setStatusCallback([this](const std::string& message, bool isError) {
+        handleFingerprintStatus(message, isError);
+      });
+    }
   }
   return true;
 }
@@ -915,6 +918,12 @@ void LockScreen::handleFinished(void* data, ext_session_lock_v1* /*lock*/) {
   self->m_unlockFinishQueued = false;
   self->invalidatePendingAuthentication();
   self->stopFingerprint();
+
+  for (auto& instance : self->m_instances) {
+    if (instance.surface != nullptr) {
+      instance.surface->markLockFinished();
+    }
+  }
 
   if (self->m_lock != nullptr) {
     if (self->m_locked) {

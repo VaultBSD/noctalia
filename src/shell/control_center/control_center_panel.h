@@ -201,6 +201,8 @@ private:
   bool m_compact = false;
   bool m_showSidebar = true;
   bool m_hasPowerServices = false;
+  bool m_hasNetworkServices = false;
+  bool m_hasBluetoothService = false;
   bool m_mprisRefreshScheduled = false;
   std::chrono::steady_clock::time_point m_lastMprisRefreshAt;
   AnimationManager::Id m_tabTransitionAnimId = 0;

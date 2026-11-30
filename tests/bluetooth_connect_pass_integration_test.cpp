@@ -85,7 +85,7 @@ int main() {
   connection->enterEventLoopAsync();
 
   SystemBus bus;
-  BluetoothService service(bus, nullptr);
+  noctalia::platform::ServiceShell<BluezBluetoothImpl> service(bus, nullptr);
   auto pump = [&](std::chrono::milliseconds duration, const std::function<bool()>& done = {}) {
     const auto deadline = std::chrono::steady_clock::now() + duration;
     while (std::chrono::steady_clock::now() < deadline) {

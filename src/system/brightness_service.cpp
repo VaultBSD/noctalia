@@ -4,6 +4,7 @@
 #include "config/config_types.h"
 #include "core/inotify/inotify.h"
 #include "core/log.h"
+#include "core/platform_backends.h"
 #include "core/timer_manager.h"
 #include "dbus/system_bus.h"
 #include "ipc/ipc_arg_parse.h"
@@ -966,6 +967,9 @@ struct BrightnessService::Impl {
 
   void updateSessionProxy() {
     sessionProxy.reset();
+    if constexpr (!noctalia::platform::kHasLogind) {
+      return;
+    }
     if (bus == nullptr) {
       return;
     }
@@ -1003,6 +1007,9 @@ struct BrightnessService::Impl {
   }
 
   void enumerateBacklights() {
+    if constexpr (!noctalia::platform::kHasSysfsBacklight) {
+      return;
+    }
     const std::string backlightDir = "/sys/class/backlight";
     DIR* dir = ::opendir(backlightDir.c_str());
     if (dir == nullptr) {
@@ -2242,6 +2249,9 @@ void BrightnessService::registerIpc(IpcService& ipc, const std::function<void(Ba
   ipc.bind(
       noctalia::cli::msg::brightnessListBacklightDevices,
       [](const std::string& /*args*/) -> std::string {
+        if constexpr (!noctalia::platform::kHasSysfsBacklight) {
+          return "error: no backlight devices available\n";
+        }
         const std::string backlightDir = "/sys/class/backlight";
         DIR* dir = ::opendir(backlightDir.c_str());
         if (dir == nullptr) {

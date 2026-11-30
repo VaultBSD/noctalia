@@ -1,6 +1,7 @@
 #include "system/system_monitor_service.h"
 
 #include "core/log.h"
+#include "core/platform_backends.h"
 #include "system/cpu_freq.h"
 #include "system/cpu_stat.h"
 #include "system/cpu_temp_sensor.h"
@@ -1814,6 +1815,10 @@ SystemMonitorService::IntelGpuReader& SystemMonitorService::ensureIntelGpuReader
 }
 
 SystemMonitorService::GpuTempData SystemMonitorService::readGpuTempData(NvidiaDisplayDeviceState nvidiaDisplayState) {
+  if constexpr (!noctalia::platform::kHasGpuTelemetry) {
+    (void)nvidiaDisplayState;
+    return GpuTempData{};
+  }
   switch (nvidiaDisplayState) {
   case NvidiaDisplayDeviceState::Active: {
     const auto nvml = ensureNvmlReader().readGpuTempSensor();
@@ -1891,6 +1896,10 @@ SystemMonitorService::GpuTempData SystemMonitorService::readGpuTempData(NvidiaDi
 }
 
 SystemMonitorService::GpuUsageData SystemMonitorService::readGpuUsageData(NvidiaDisplayDeviceState nvidiaDisplayState) {
+  if constexpr (!noctalia::platform::kHasGpuTelemetry) {
+    (void)nvidiaDisplayState;
+    return GpuUsageData{};
+  }
   switch (nvidiaDisplayState) {
   case NvidiaDisplayDeviceState::Active:
     if (const auto gpuUsage = ensureNvmlReader().readGpuUsagePercent(); gpuUsage.has_value()) {
@@ -1937,6 +1946,9 @@ SystemMonitorService::GpuUsageData SystemMonitorService::readGpuUsageData(Nvidia
 }
 
 SystemMonitorService::GpuUsageData SystemMonitorService::readIntelGpuUsageData() {
+  if constexpr (!noctalia::platform::kHasGpuTelemetry) {
+    return GpuUsageData{};
+  }
   IntelGpuReader& reader = ensureIntelGpuReader();
   if (!reader.ready()) {
     return GpuUsageData{};
@@ -1948,6 +1960,9 @@ SystemMonitorService::GpuUsageData SystemMonitorService::readIntelGpuUsageData()
 }
 
 std::optional<SystemMonitorService::GpuVramData> SystemMonitorService::readIntelGpuVram() {
+  if constexpr (!noctalia::platform::kHasGpuTelemetry) {
+    return std::nullopt;
+  }
   IntelGpuReader& reader = ensureIntelGpuReader();
   if (!reader.ready()) {
     return std::nullopt;
@@ -1961,6 +1976,10 @@ std::optional<SystemMonitorService::GpuVramData> SystemMonitorService::readIntel
 
 std::optional<SystemMonitorService::GpuVramData>
 SystemMonitorService::readGpuVramData(NvidiaDisplayDeviceState nvidiaDisplayState) {
+  if constexpr (!noctalia::platform::kHasGpuTelemetry) {
+    (void)nvidiaDisplayState;
+    return std::nullopt;
+  }
   switch (nvidiaDisplayState) {
   case NvidiaDisplayDeviceState::Active: {
     const auto nvml = ensureNvmlReader().readGpuVram();

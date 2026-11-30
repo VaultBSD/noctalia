@@ -65,7 +65,7 @@ namespace {
   }
 } // namespace
 
-LogindService::LogindService(SystemBus& bus) : m_bus(bus) {
+SystemdLogindImpl::SystemdLogindImpl(SystemBus& bus) : m_bus(bus) {
   m_managerProxy = sdbus::createProxy(m_bus.connection(), kLogindBusName, kLogindObjectPath);
   m_managerProxy->uponSignal("PrepareForSleep").onInterface(kLogindManagerInterface).call([this](bool sleeping) {
     if (m_prepareForSleepCallback) {
@@ -74,12 +74,12 @@ LogindService::LogindService(SystemBus& bus) : m_bus(bus) {
   });
 }
 
-LogindService::~LogindService() {
+SystemdLogindImpl::~SystemdLogindImpl() {
   releaseSleepDelayInhibit();
   releaseIdleInhibit();
 }
 
-void LogindService::ensureSessionLockMonitor() {
+void SystemdLogindImpl::ensureSessionLockMonitor() {
   if (m_sessionProxy != nullptr) {
     return;
   }
@@ -108,7 +108,7 @@ void LogindService::ensureSessionLockMonitor() {
   kLog.info("logind session lock monitor active ({})", std::string(sessionPath->c_str()));
 }
 
-void LogindService::setSessionLockIntegrationEnabled(bool enabled) {
+void SystemdLogindImpl::setSessionLockIntegrationEnabled(bool enabled) {
   if (m_sessionLockIntegrationEnabled == enabled) {
     return;
   }
@@ -122,7 +122,7 @@ void LogindService::setSessionLockIntegrationEnabled(bool enabled) {
   ensureSessionLockMonitor();
 }
 
-void LogindService::setLockBeforeSuspendEnabled(bool enabled) {
+void SystemdLogindImpl::setLockBeforeSuspendEnabled(bool enabled) {
   if (!m_sessionLockIntegrationEnabled || !enabled) {
     releaseSleepDelayInhibit();
     return;
@@ -130,15 +130,15 @@ void LogindService::setLockBeforeSuspendEnabled(bool enabled) {
   acquireSleepDelayInhibit();
 }
 
-void LogindService::setPrepareForSleepCallback(PrepareForSleepCallback callback) {
+void SystemdLogindImpl::setPrepareForSleepCallback(PrepareForSleepCallback callback) {
   m_prepareForSleepCallback = std::move(callback);
 }
 
-void LogindService::setLockCallback(SessionLockCallback callback) { m_lockCallback = std::move(callback); }
+void SystemdLogindImpl::setLockCallback(SessionLockCallback callback) { m_lockCallback = std::move(callback); }
 
-void LogindService::setUnlockCallback(SessionLockCallback callback) { m_unlockCallback = std::move(callback); }
+void SystemdLogindImpl::setUnlockCallback(SessionLockCallback callback) { m_unlockCallback = std::move(callback); }
 
-void LogindService::setSessionLockedHint(bool locked) {
+void SystemdLogindImpl::setSessionLockedHint(bool locked) {
   if (!m_sessionLockIntegrationEnabled || m_sessionProxy == nullptr) {
     return;
   }
@@ -150,11 +150,11 @@ void LogindService::setSessionLockedHint(bool locked) {
   }
 }
 
-bool LogindService::supportsIdleInhibit() const noexcept { return m_managerProxy != nullptr; }
+bool SystemdLogindImpl::supportsIdleInhibit() const noexcept { return m_managerProxy != nullptr; }
 
-bool LogindService::hasIdleInhibit() const noexcept { return m_idleInhibitFd >= 0; }
+bool SystemdLogindImpl::hasIdleInhibit() const noexcept { return m_idleInhibitFd >= 0; }
 
-bool LogindService::acquireIdleInhibit() {
+bool SystemdLogindImpl::acquireIdleInhibit() {
   if (m_idleInhibitFd >= 0) {
     return true;
   }
@@ -187,7 +187,7 @@ bool LogindService::acquireIdleInhibit() {
   }
 }
 
-void LogindService::releaseIdleInhibit() {
+void SystemdLogindImpl::releaseIdleInhibit() {
   if (m_idleInhibitFd < 0) {
     return;
   }
@@ -196,9 +196,7 @@ void LogindService::releaseIdleInhibit() {
   kLog.debug("logind idle inhibit released");
 }
 
-bool LogindService::hasSleepDelayInhibit() const noexcept { return m_sleepDelayInhibitFd >= 0; }
-
-bool LogindService::acquireSleepDelayInhibit() {
+bool SystemdLogindImpl::acquireSleepDelayInhibit() {
   if (m_sleepDelayInhibitFd >= 0) {
     return true;
   }
@@ -233,7 +231,7 @@ bool LogindService::acquireSleepDelayInhibit() {
   }
 }
 
-void LogindService::releaseSleepDelayInhibit() {
+void SystemdLogindImpl::releaseSleepDelayInhibit() {
   if (m_sleepDelayInhibitFd < 0) {
     return;
   }
