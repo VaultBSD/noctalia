@@ -14,8 +14,10 @@
 #include "config/config_poll_source.h"
 #include "config/config_service.h"
 #include "core/files/file_watcher.h"
+#include "core/platform_service.h"
 #include "core/timer_manager.h"
 #include "dbus/network/external_ip_service.h"
+#include "dbus/network/inetwork_service.h"
 #include "dbus/notification/notification_poll_source.h"
 #include "dbus/secret/secret_collection_probe.h"
 #include "hooks/battery_hook_state.h"
@@ -429,6 +431,7 @@ private:
   KeyboardLayoutPollSource m_keyboardLayoutPollSource{m_compositorPlatform};
   LockKeysPollSource m_lockKeysPollSource{m_lockKeysService};
   std::unique_ptr<BrightnessPollSource> m_brightnessPollSource;
+  std::unique_ptr<noctalia::platform::ServicePollSource<INetworkService>> m_networkPollSource;
   std::unique_ptr<PipeWirePollSource> m_pipewirePollSource;
   std::unique_ptr<PipeWireSpectrumPollSource> m_pipewireSpectrumPollSource;
   std::unique_ptr<PolkitPollSource> m_polkitPollSource;

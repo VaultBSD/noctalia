@@ -61,6 +61,9 @@ std::vector<PollSource*> Application::currentPollSources() {
   if (m_brightnessPollSource != nullptr) {
     sources.push_back(m_brightnessPollSource.get());
   }
+  if (m_networkPollSource != nullptr) {
+    sources.push_back(m_networkPollSource.get());
+  }
   sources.push_back(&m_fileWatchPollSource);
   sources.push_back(&m_ipcPollSource);
   sources.push_back(&m_dmenuIpc);
@@ -119,6 +122,13 @@ std::vector<PollSource*> Application::buildPollSources() {
     }
   } else {
     m_brightnessPollSource.reset();
+  }
+  if (m_networkService != nullptr) {
+    if (m_networkPollSource == nullptr) {
+      m_networkPollSource = std::make_unique<noctalia::platform::ServicePollSource<INetworkService>>(*m_networkService);
+    }
+  } else {
+    m_networkPollSource.reset();
   }
   return currentPollSources();
 }

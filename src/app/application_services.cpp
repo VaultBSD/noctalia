@@ -1431,43 +1431,6 @@ void Application::initSystemBusServices() {
       m_keyboardBacklightService.reset();
     }
 
-    if constexpr (NetworkServiceFactory::kSupported) {
-      NetworkBackendBundle networkBundle = NetworkServiceFactory::create(m_systemBus.get());
-      m_networkService = std::move(networkBundle.service);
-      m_networkSecretAgent = std::move(networkBundle.nmSecretAgent);
-      m_iwdSecretAgent = std::move(networkBundle.iwdSecretAgent);
-
-      if (m_networkService != nullptr) {
-        m_networkService->setChangeCallback(
-            [this, shouldRefreshControlCenter](const NetworkState& state, NetworkChangeOrigin origin) {
-              // NetworkManager leaving or returning is not a radio toggle.
-              if (m_networkService->available()) {
-                onNetworkStateChangedForEvents(state, origin);
-              }
-              m_externalIpService.onNetworkChanged();
-              m_bar.refresh();
-              if (shouldRefreshControlCenter()) {
-                m_panelManager.refresh();
-              }
-            }
-        );
-        if (m_networkService->hasStateSnapshot()) {
-          m_prevWirelessEnabledForEvents = m_networkService->state().wirelessEnabled;
-        }
-        m_externalIpService.setNetworkService(m_networkService.get());
-        m_externalIpService.setChangeCallback([this, shouldRefreshControlCenter] {
-          m_bar.refresh();
-          if (shouldRefreshControlCenter()) {
-            m_panelManager.refresh();
-          }
-        });
-        m_externalIpService.onNetworkChanged();
-      }
-      m_configService.addReloadCallback([this] { m_externalIpService.onConfigReload(); });
-    } else {
-      kLog.info("network service backend not implemented on this platform");
-    }
-
     if constexpr (BluetoothService::kSupported) {
       try {
         m_bluetoothService = std::make_unique<BluetoothService>(*m_systemBus, m_upowerService.get());
@@ -1544,6 +1507,43 @@ void Application::initSystemBusServices() {
     }
 
     m_configService.addReloadCallback([this] { syncPolkitAgent(); });
+  }
+
+  if constexpr (NetworkServiceFactory::kSupported) {
+    NetworkBackendBundle networkBundle = NetworkServiceFactory::create(m_systemBus.get());
+    m_networkService = std::move(networkBundle.service);
+    m_networkSecretAgent = std::move(networkBundle.nmSecretAgent);
+    m_iwdSecretAgent = std::move(networkBundle.iwdSecretAgent);
+
+    if (m_networkService != nullptr) {
+      m_networkService->setChangeCallback(
+          [this, shouldRefreshControlCenter](const NetworkState& state, NetworkChangeOrigin origin) {
+            // NetworkManager leaving or returning is not a radio toggle.
+            if (m_networkService->available()) {
+              onNetworkStateChangedForEvents(state, origin);
+            }
+            m_externalIpService.onNetworkChanged();
+            m_bar.refresh();
+            if (shouldRefreshControlCenter()) {
+              m_panelManager.refresh();
+            }
+          }
+      );
+      if (m_networkService->hasStateSnapshot()) {
+        m_prevWirelessEnabledForEvents = m_networkService->state().wirelessEnabled;
+      }
+      m_externalIpService.setNetworkService(m_networkService.get());
+      m_externalIpService.setChangeCallback([this, shouldRefreshControlCenter] {
+        m_bar.refresh();
+        if (shouldRefreshControlCenter()) {
+          m_panelManager.refresh();
+        }
+      });
+      m_externalIpService.onNetworkChanged();
+    }
+    m_configService.addReloadCallback([this] { m_externalIpService.onConfigReload(); });
+  } else {
+    kLog.info("network service backend not implemented on this platform");
   }
 
   if constexpr (AccountsService::kSupported && std::default_initializable<AccountsService>) {
