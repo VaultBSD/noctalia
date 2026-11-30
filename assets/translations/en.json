@@ -473,6 +473,7 @@
         "use-thresholds": "Use charge thresholds"
       },
       "design-capacity": "Of design capacity",
+      "empty": "No battery or power profile devices found",
       "health": "Battery Health",
       "performance-inhibited": "Performance unavailable",
       "peripherals": "Connected Devices",

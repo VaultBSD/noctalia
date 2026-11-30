@@ -28,6 +28,7 @@
 #include "compositors/workspace_alert_service.h"
 #include "core/deferred_call.h"
 #include "core/log.h"
+#include "core/platform_backends.h"
 #include "shell/wayland/compositor_globals.h"
 #include "shell/wayland/foreign_toplevels.h"
 #include "shell/wayland/hyprland/focus_grab_service.h"
@@ -160,18 +161,20 @@ namespace {
   }
 
   [[nodiscard]] bool requestLoginSessionExit() {
-    if (const char* sessionId = std::getenv("XDG_SESSION_ID"); sessionId != nullptr
-        && sessionId[0] != '\0'
-        && process::launchFirstAvailable({{"loginctl", "terminate-session", sessionId}})) {
-      return true;
-    }
+    if constexpr (noctalia::platform::kHasLogind) {
+      if (const char* sessionId = std::getenv("XDG_SESSION_ID"); sessionId != nullptr
+          && sessionId[0] != '\0'
+          && process::launchFirstAvailable({{"loginctl", "terminate-session", sessionId}})) {
+        return true;
+      }
 
-    if (process::launchFirstAvailable({{"systemctl", "--user", "stop", "graphical-session.target"}})) {
-      return true;
-    }
-    if (const char* user = std::getenv("USER");
-        user != nullptr && user[0] != '\0' && process::launchFirstAvailable({{"loginctl", "terminate-user", user}})) {
-      return true;
+      if (process::launchFirstAvailable({{"systemctl", "--user", "stop", "graphical-session.target"}})) {
+        return true;
+      }
+      if (const char* user = std::getenv("USER");
+          user != nullptr && user[0] != '\0' && process::launchFirstAvailable({{"loginctl", "terminate-user", user}})) {
+        return true;
+      }
     }
 
     return false;

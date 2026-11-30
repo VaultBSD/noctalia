@@ -1,10 +1,14 @@
 #pragma once
 
-#include <cstdint>
+#include "core/platform_backends.h"
+#include "core/platform_service.h"
+#include "dbus/power/power_profiles_types.h"
+#include "platform/freebsd/freebsd_power_profiles_stub.h"
+
+#include <concepts>
 #include <functional>
 #include <memory>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,32 +20,34 @@ namespace sdbus {
   class IProxy;
 }
 
-std::string profileLabel(std::string_view profile);
-std::string_view profileGlyphName(std::string_view profile);
+namespace noctalia::platform {
 
-/// Canonical low-power to high-power ordering of the well-known profiles.
-std::span<const std::string_view> powerProfileOrder();
+  template <typename T>
+  concept PowerProfilesBackend = requires(T& svc, const T& constSvc, SystemBus& bus, IpcService& ipc) {
+    { T::kSupported } -> std::convertible_to<bool>;
+    requires std::constructible_from<T, SystemBus&>;
+    { svc.setChangeCallback(typename T::ChangeCallback{}) } -> std::same_as<void>;
+    { svc.refresh() } -> std::same_as<void>;
+    { constSvc.hasStateSnapshot() } -> std::same_as<bool>;
+    { constSvc.state() } -> std::same_as<const PowerProfilesState&>;
+    { constSvc.activeProfile() } -> std::same_as<const std::string&>;
+    { constSvc.profiles() } -> std::same_as<const std::vector<std::string>&>;
+    { svc.setActiveProfile(std::string_view{}) } -> std::same_as<bool>;
+    { svc.cycleActiveProfile(1) } -> std::same_as<bool>;
+    { svc.registerIpc(ipc, typename T::StateFeedbackCallback{}) } -> std::same_as<void>;
+  };
 
-struct PowerProfilesState {
-  std::string activeProfile;
-  std::vector<std::string> profiles;
-  std::string performanceInhibited;
+} // namespace noctalia::platform
 
-  bool operator==(const PowerProfilesState&) const = default;
-};
-
-enum class PowerProfilesChangeOrigin : std::uint8_t {
-  External,
-  Noctalia,
-};
-
-class PowerProfilesService {
+class UpowerPowerProfilesImpl {
 public:
   using ChangeCallback = std::function<void(const PowerProfilesState&, PowerProfilesChangeOrigin)>;
   using StateFeedbackCallback = std::function<void(std::string_view profile)>;
 
-  explicit PowerProfilesService(SystemBus& bus);
-  ~PowerProfilesService();
+  static constexpr bool kSupported = true;
+
+  explicit UpowerPowerProfilesImpl(SystemBus& bus);
+  ~UpowerPowerProfilesImpl();
 
   void setChangeCallback(ChangeCallback callback);
   void refresh();
@@ -73,4 +79,12 @@ private:
   bool m_hasStateSnapshot = false;
   bool m_refreshInFlight = false;
   bool m_refreshQueued = false;
+};
+
+static_assert(noctalia::platform::PowerProfilesBackend<NOCTALIA_POWER_PROFILES_IMPL>);
+
+class PowerProfilesService final : public noctalia::platform::ServiceShell<NOCTALIA_POWER_PROFILES_IMPL> {
+public:
+  using Base = noctalia::platform::ServiceShell<NOCTALIA_POWER_PROFILES_IMPL>;
+  using Base::Base;
 };

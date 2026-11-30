@@ -96,14 +96,14 @@ namespace {
 
 } // namespace
 
-struct ModemManagerService::Impl {
-  ModemManagerService& self;
+struct ModemManagerImpl::Impl {
+  ModemManagerImpl& self;
   SystemBus& bus;
   std::unique_ptr<sdbus::IProxy> daemon; // NameOwnerChanged watch on the bus daemon.
   std::unique_ptr<sdbus::IProxy> root;   // ObjectManager on "/"
   std::unordered_map<std::string, std::unique_ptr<sdbus::IProxy>> modemProxies;
 
-  Impl(ModemManagerService& s, SystemBus& b) : self(s), bus(b) {}
+  Impl(ModemManagerImpl& s, SystemBus& b) : self(s), bus(b) {}
 
   CellularModemInfo* findModem(const std::string& path) {
     auto it = std::ranges::find(self.m_modems, path, &CellularModemInfo::path);
@@ -241,7 +241,7 @@ struct ModemManagerService::Impl {
   }
 };
 
-ModemManagerService::ModemManagerService(SystemBus& bus) : m_impl(std::make_unique<Impl>(*this, bus)) {
+ModemManagerImpl::ModemManagerImpl(SystemBus& bus) : m_impl(std::make_unique<Impl>(*this, bus)) {
   // ModemManager is D-Bus-activated and not tied to the shell's lifetime: it starts
   // on demand and can die mid-session, e.g. killed while hanging on an unresponsive
   // modem port. Follow the bus name instead of fixing availability at construction,
@@ -263,11 +263,11 @@ ModemManagerService::ModemManagerService(SystemBus& bus) : m_impl(std::make_uniq
   }
 }
 
-ModemManagerService::~ModemManagerService() = default;
+ModemManagerImpl::~ModemManagerImpl() = default;
 
-void ModemManagerService::setChangeCallback(ChangeCallback callback) { m_changeCallback = std::move(callback); }
+void ModemManagerImpl::setChangeCallback(ChangeCallback callback) { m_changeCallback = std::move(callback); }
 
-void ModemManagerService::refresh() {
+void ModemManagerImpl::refresh() {
   if (m_impl == nullptr || m_impl->root == nullptr) {
     return;
   }
@@ -285,7 +285,7 @@ void ModemManagerService::refresh() {
       });
 }
 
-const CellularModemInfo* ModemManagerService::primaryModem() const noexcept {
+const CellularModemInfo* ModemManagerImpl::primaryModem() const noexcept {
   if (m_modems.empty()) {
     return nullptr;
   }
@@ -302,7 +302,7 @@ const CellularModemInfo* ModemManagerService::primaryModem() const noexcept {
   return &m_modems.front();
 }
 
-void ModemManagerService::setModemEnabled(const std::string& modemPath, bool enabled) {
+void ModemManagerImpl::setModemEnabled(const std::string& modemPath, bool enabled) {
   auto it = m_impl->modemProxies.find(modemPath);
   if (it == m_impl->modemProxies.end()) {
     return;
@@ -319,7 +319,7 @@ void ModemManagerService::setModemEnabled(const std::string& modemPath, bool ena
       });
 }
 
-void ModemManagerService::setAllModemsEnabled(bool enabled) {
+void ModemManagerImpl::setAllModemsEnabled(bool enabled) {
   for (const auto& modem : m_modems) {
     if (modem.enabled() != enabled) {
       setModemEnabled(modem.path, enabled);
@@ -327,7 +327,7 @@ void ModemManagerService::setAllModemsEnabled(bool enabled) {
   }
 }
 
-void ModemManagerService::emitChanged() {
+void ModemManagerImpl::emitChanged() {
   if (m_changeCallback) {
     m_changeCallback();
   }

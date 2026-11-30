@@ -56,6 +56,7 @@ public:
   bool initialize() override { return false; }
   bool initialize(ext_session_lock_v1* lock, wl_output* output, std::int32_t scale);
   void setLockedState(bool locked);
+  void markLockFinished() noexcept { m_lockFinished = true; }
   void setPromptState(std::string user, std::string password, std::string status, bool error, bool authenticating);
   void setKeyboardIndicators(bool capsLock, bool hasMultipleLayouts, bool layoutSwitchable, std::string layoutLabel);
   void setTextureCache(SharedTextureCache* cache) noexcept { m_textureCache = cache; }
@@ -156,6 +157,7 @@ private:
   ext_session_lock_surface_v1* m_lockSurface = nullptr;
   wl_output* m_output = nullptr;
   bool m_receivedConfigure = false;
+  bool m_lockFinished = false;
   ConfigService* m_config = nullptr;
   // Declared before m_root so it outlives the scene: ~Node cancels its animations through this manager.
   AnimationManager m_animations;

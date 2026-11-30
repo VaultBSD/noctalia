@@ -1,7 +1,12 @@
 #pragma once
 
+#include "core/platform_backends.h"
+#include "core/platform_service.h"
 #include "core/timer_manager.h"
+#include "dbus/bluetooth/bluetooth_types.h"
+#include "platform/freebsd/freebsd_bluetooth_stub.h"
 
+#include <concepts>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -15,75 +20,51 @@ class SystemBus;
 class IpcService;
 class UPowerService;
 
-namespace sdbus {
-  class IProxy;
-}
+namespace noctalia::platform {
 
-enum class BluetoothDeviceKind : std::uint8_t {
-  Unknown,
-  Headset,
-  Headphones,
-  Earbuds,
-  Speaker,
-  Microphone,
-  Mouse,
-  Keyboard,
-  Phone,
-  Computer,
-  Gamepad,
-  Watch,
-  Tv,
-};
+  template <typename T>
+  concept BluetoothBackend =
+      requires(T& svc, const T& constSvc, SystemBus& bus, UPowerService* upower, IpcService& ipc) {
+        { T::kSupported } -> std::convertible_to<bool>;
+        requires std::constructible_from<T, SystemBus&, UPowerService*>;
+        { svc.setStateCallback(typename T::StateCallback{}) } -> std::same_as<void>;
+        { svc.setDevicesCallback(typename T::DevicesCallback{}) } -> std::same_as<void>;
+        { svc.refresh() } -> std::same_as<void>;
+        { svc.registerIpc(ipc, typename T::StateFeedbackCallback{}) } -> std::same_as<void>;
+        { constSvc.state() } -> std::same_as<const BluetoothState&>;
+        { constSvc.hasStateSnapshot() } -> std::same_as<bool>;
+        { constSvc.devices() } -> std::same_as<const std::vector<BluetoothDeviceInfo>&>;
+        { svc.setPowered(false) } -> std::same_as<void>;
+        { svc.setDiscoverable(false) } -> std::same_as<void>;
+        { svc.setPairable(false) } -> std::same_as<void>;
+        { svc.startDiscovery() } -> std::same_as<void>;
+        { svc.stopDiscovery() } -> std::same_as<void>;
+        { svc.connect(std::string{}) } -> std::same_as<bool>;
+        { svc.disconnectDevice(std::string{}) } -> std::same_as<bool>;
+        { svc.pair(std::string{}) } -> std::same_as<bool>;
+        { svc.setTrusted(std::string{}, false) } -> std::same_as<void>;
+        { svc.forget(std::string{}) } -> std::same_as<void>;
+        { svc.refreshBatteryFromUPower() } -> std::same_as<void>;
+        { svc.setConnectWhenEnabled(false) } -> std::same_as<void>;
+        { svc.setConnectionNotifications(false) } -> std::same_as<void>;
+      };
 
-struct BluetoothDeviceInfo {
-  std::string path;
-  std::string address;
-  std::string alias;
-  BluetoothDeviceKind kind = BluetoothDeviceKind::Unknown;
-  bool paired = false;
-  bool trusted = false;
-  bool connected = false;
-  bool connecting = false;
-  bool hasRssi = false;
-  std::int16_t rssi = 0;
-  bool hasBattery = false;
-  std::uint8_t batteryPercent = 0;
-  // Set when batteryPercent came from UPower instead of BlueZ's Battery1.
-  bool batteryFromUPower = false;
+} // namespace noctalia::platform
 
-  bool operator==(const BluetoothDeviceInfo&) const = default;
-};
-
-struct BluetoothState {
-  bool adapterPresent = false;
-  bool powered = false;
-  /// rfkill soft block (e.g. GDM/GNOME login screen) prevents powering on until cleared.
-  bool rfkillSoftBlocked = false;
-  bool discoverable = false;
-  bool pairable = false;
-  bool discovering = false;
-  std::string adapterName;
-
-  bool operator==(const BluetoothState&) const = default;
-};
-
-enum class BluetoothStateChangeOrigin : std::uint8_t {
-  External,
-  Noctalia,
-};
-
-class BluetoothService {
+class BluezBluetoothImpl {
 public:
   using StateCallback = std::function<void(const BluetoothState&, BluetoothStateChangeOrigin)>;
   using DevicesCallback = std::function<void(const std::vector<BluetoothDeviceInfo>&)>;
   using StateFeedbackCallback = std::function<void(bool enabled)>;
 
-  // upowerService may be null when UPower is unavailable; it must outlive this service.
-  explicit BluetoothService(SystemBus& bus, UPowerService* upowerService);
-  ~BluetoothService();
+  static constexpr bool kSupported = true;
 
-  BluetoothService(const BluetoothService&) = delete;
-  BluetoothService& operator=(const BluetoothService&) = delete;
+  // upowerService may be null when UPower is unavailable; it must outlive this service.
+  explicit BluezBluetoothImpl(SystemBus& bus, UPowerService* upowerService);
+  ~BluezBluetoothImpl();
+
+  BluezBluetoothImpl(const BluezBluetoothImpl&) = delete;
+  BluezBluetoothImpl& operator=(const BluezBluetoothImpl&) = delete;
 
   void setStateCallback(StateCallback callback);
   void setDevicesCallback(DevicesCallback callback);
@@ -159,4 +140,12 @@ private:
   DevicesCallback m_devicesCallback;
 
   UPowerService* m_upowerService = nullptr;
+};
+
+static_assert(noctalia::platform::BluetoothBackend<NOCTALIA_BLUETOOTH_IMPL>);
+
+class BluetoothService final : public noctalia::platform::ServiceShell<NOCTALIA_BLUETOOTH_IMPL> {
+public:
+  using Base = noctalia::platform::ServiceShell<NOCTALIA_BLUETOOTH_IMPL>;
+  using Base::Base;
 };

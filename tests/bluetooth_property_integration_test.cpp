@@ -47,7 +47,7 @@ int main() {
       .forInterface("org.bluez.Device1");
   connection->enterEventLoopAsync();
   SystemBus bus;
-  BluetoothService service(bus, nullptr);
+  noctalia::platform::ServiceShell<BluezBluetoothImpl> service(bus, nullptr);
   auto wait = [&](const std::function<bool()>& ready) {
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     while (!ready() && std::chrono::steady_clock::now() < deadline) {

@@ -2,6 +2,7 @@
 
 #include "config/config_service.h"
 #include "core/log.h"
+#include "core/platform_backends.h"
 #include "ipc/ipc_arg_parse.h"
 #include "ipc/ipc_service.h"
 #include "pipewire/audio_media_class.h"
@@ -795,8 +796,11 @@ PipeWireService::PipeWireService() {
   }
 
   pw_loop_enter(m_loop);
-  // Applications may already hold a camera open before the shell starts.
-  m_cameraScanAt = std::chrono::steady_clock::now();
+  if constexpr (noctalia::platform::kHasV4l2Camera) {
+    m_cameraWatch.emplace();
+    // Applications may already hold a camera open before the shell starts.
+    m_cameraScanAt = std::chrono::steady_clock::now();
+  }
   if (!connectRemote()) {
     kLog.warn("PipeWire daemon unavailable at startup; retrying in the background");
     scheduleReconnect();
@@ -1023,12 +1027,19 @@ int PipeWireService::pollTimeoutMs() const noexcept {
 }
 
 void PipeWireService::dispatchCamera() {
-  if (m_cameraWatch.drain()) {
+  if constexpr (!noctalia::platform::kHasV4l2Camera) {
+    return;
+  }
+  if (m_cameraWatch.has_value() && m_cameraWatch->drain()) {
     requestCameraScan(std::chrono::steady_clock::now());
   }
 }
 
 void PipeWireService::requestCameraScan(std::chrono::steady_clock::time_point now) {
+  if constexpr (!noctalia::platform::kHasV4l2Camera) {
+    (void)now;
+    return;
+  }
   if (m_cameraScan.valid()) {
     m_cameraRescan = true;
     return;
@@ -1042,6 +1053,9 @@ void PipeWireService::requestCameraScan(std::chrono::steady_clock::time_point no
 }
 
 void PipeWireService::pollCameraApps() {
+  if constexpr (!noctalia::platform::kHasV4l2Camera) {
+    return;
+  }
   const auto now = std::chrono::steady_clock::now();
   if (!m_cameraScanAt.has_value() || now < *m_cameraScanAt) {
     return;

@@ -1,6 +1,7 @@
 #include "dbus/system_bus.h"
 
 #include "core/log.h"
+#include "core/platform_backends.h"
 
 #include <chrono>
 #include <string>
@@ -44,6 +45,10 @@ bool SystemBus::nameHasOwner(std::string_view name) const {
 }
 
 bool SystemBus::systemdUnitEnabled(std::string_view unit) const {
+  if constexpr (!noctalia::platform::kHasLogind) {
+    (void)unit;
+    return false;
+  }
   auto proxy = sdbus::createProxy(
       *m_connection, sdbus::ServiceName{"org.freedesktop.systemd1"}, sdbus::ObjectPath{"/org/freedesktop/systemd1"}
   );

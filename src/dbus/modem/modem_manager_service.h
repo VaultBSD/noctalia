@@ -1,6 +1,11 @@
 #pragma once
 
-#include <cstdint>
+#include "core/platform_backends.h"
+#include "core/platform_service.h"
+#include "dbus/modem/modem_types.h"
+#include "platform/freebsd/freebsd_modem_stub.h"
+
+#include <concepts>
 #include <functional>
 #include <memory>
 #include <string>
@@ -8,56 +13,32 @@
 
 class SystemBus;
 
-// MMModemState from the ModemManager D-Bus API (org.freedesktop.ModemManager1.Modem "State").
-enum class CellularModemState : std::int8_t {
-  Failed = -1,
-  Unknown = 0,
-  Initializing = 1,
-  Locked = 2,
-  Disabled = 3,
-  Disabling = 4,
-  Enabling = 5,
-  Enabled = 6,
-  Searching = 7,
-  Registered = 8,
-  Disconnecting = 9,
-  Connecting = 10,
-  Connected = 11,
-};
+namespace noctalia::platform {
 
-struct CellularModemInfo {
-  std::string path;         // ModemManager modem object path.
-  std::string name;         // Manufacturer and model, e.g. "Quectel EG25-G"; may be empty.
-  std::string operatorName; // Registered network operator; empty while unregistered.
-  CellularModemState state = CellularModemState::Unknown;
-  std::uint32_t accessTechnologies = 0; // MMModemAccessTechnology bitmask.
-  std::uint8_t signalQuality = 0;       // 0..100
+  template <typename T>
+  concept ModemBackend = requires(T& svc, const T& constSvc, SystemBus& bus) {
+    { T::kSupported } -> std::convertible_to<bool>;
+    requires std::constructible_from<T, SystemBus&>;
+    { svc.setChangeCallback(typename T::ChangeCallback{}) } -> std::same_as<void>;
+    { constSvc.modems() } -> std::same_as<const std::vector<CellularModemInfo>&>;
+    { constSvc.primaryModem() } -> std::same_as<const CellularModemInfo*>;
+    { svc.setModemEnabled(std::string{}, false) } -> std::same_as<void>;
+    { svc.setAllModemsEnabled(false) } -> std::same_as<void>;
+  };
 
-  bool operator==(const CellularModemInfo&) const = default;
+} // namespace noctalia::platform
 
-  // Enabling counts as enabled so a toggle does not flicker off during the transition.
-  bool enabled() const noexcept {
-    return static_cast<std::int8_t>(state) >= static_cast<std::int8_t>(CellularModemState::Enabling);
-  }
-  bool connected() const noexcept { return state == CellularModemState::Connected; }
-};
-
-// Fastest generation present in an MMModemAccessTechnology bitmask ("5G", "LTE", ...).
-// Technical names, intentionally not translated. Empty when nothing useful is reported.
-const char* cellularAccessTechnologyName(std::uint32_t accessTechnologies) noexcept;
-
-// Translated, human-readable form of a modem state ("Connected", "Searching…", ...).
-std::string cellularStateText(CellularModemState state);
-
-class ModemManagerService {
+class ModemManagerImpl {
 public:
   using ChangeCallback = std::function<void()>;
 
-  explicit ModemManagerService(SystemBus& bus);
-  ~ModemManagerService();
+  static constexpr bool kSupported = true;
 
-  ModemManagerService(const ModemManagerService&) = delete;
-  ModemManagerService& operator=(const ModemManagerService&) = delete;
+  explicit ModemManagerImpl(SystemBus& bus);
+  ~ModemManagerImpl();
+
+  ModemManagerImpl(const ModemManagerImpl&) = delete;
+  ModemManagerImpl& operator=(const ModemManagerImpl&) = delete;
 
   void setChangeCallback(ChangeCallback callback);
 
@@ -82,4 +63,12 @@ private:
   std::unique_ptr<Impl> m_impl;
   std::vector<CellularModemInfo> m_modems;
   ChangeCallback m_changeCallback;
+};
+
+static_assert(noctalia::platform::ModemBackend<NOCTALIA_MODEM_IMPL>);
+
+class ModemManagerService final : public noctalia::platform::ServiceShell<NOCTALIA_MODEM_IMPL> {
+public:
+  using Base = noctalia::platform::ServiceShell<NOCTALIA_MODEM_IMPL>;
+  using Base::Base;
 };

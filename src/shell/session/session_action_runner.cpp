@@ -3,6 +3,7 @@
 #include "compositors/compositor_detect.h"
 #include "compositors/compositor_platform.h"
 #include "core/log.h"
+#include "core/platform_backends.h"
 #include "i18n/i18n.h"
 #include "notification/notifications.h"
 #include "shell/lockscreen/lock_screen.h"
@@ -215,6 +216,9 @@ namespace {
 
   // `systemctl reboot --firmware-setup` needs systemd and a UEFI boot.
   bool rebootUefiSupported() {
+    if constexpr (!noctalia::platform::kHasLogind) {
+      return false;
+    }
     std::error_code ec;
     return std::filesystem::is_directory("/sys/firmware/efi", ec) && process::commandExists("systemctl");
   }
