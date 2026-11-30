@@ -5,14 +5,14 @@
 #include <cstdint>
 #include <span>
 
-using AudioDeviceRoutes = std::span<const PipeWireService::DeviceRouteData>;
+using AudioDeviceRoutes = std::span<const PipeWireAudioImpl::DeviceRouteData>;
 
 // Passed as profileDevice when a route list is not bound to a card.profile.device.
 inline constexpr std::int32_t kAnyProfileDevice = -1;
 
 // Select the best available route for one audio node. A non-negative profileDevice binds the
 // selection to that card.profile.device; kAnyProfileDevice selects direction-wide.
-const PipeWireService::DeviceRouteData*
+const PipeWireAudioImpl::DeviceRouteData*
 activeAudioDeviceRoute(AudioDeviceRoutes routes, std::uint32_t wantDirection, std::int32_t profileDevice);
 
 // Node-local routes are direction-wide. Card routes only affect a node when their device matches

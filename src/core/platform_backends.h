@@ -40,6 +40,14 @@
 #define NOCTALIA_BACKLIGHT_BACKEND_IMPL FreebsdBacklightBackendImpl
 #endif
 
+#ifndef NOCTALIA_AUDIO_SERVICE_IMPL
+#define NOCTALIA_AUDIO_SERVICE_IMPL FreebsdOssAudioImpl
+#endif
+
+#ifndef NOCTALIA_SOUND_OUTPUT_IMPL
+#define NOCTALIA_SOUND_OUTPUT_IMPL FreebsdOssSoundOutputImpl
+#endif
+
 #ifndef NOCTALIA_HAS_LOGIND
 #define NOCTALIA_HAS_LOGIND 0
 #endif
@@ -88,6 +96,14 @@
 
 #ifndef NOCTALIA_BACKLIGHT_BACKEND_IMPL
 #define NOCTALIA_BACKLIGHT_BACKEND_IMPL LinuxSysfsBacklightBackendImpl
+#endif
+
+#ifndef NOCTALIA_AUDIO_SERVICE_IMPL
+#define NOCTALIA_AUDIO_SERVICE_IMPL PipeWireAudioImpl
+#endif
+
+#ifndef NOCTALIA_SOUND_OUTPUT_IMPL
+#define NOCTALIA_SOUND_OUTPUT_IMPL PipeWireSoundOutputImpl
 #endif
 
 #ifndef NOCTALIA_HAS_LOGIND

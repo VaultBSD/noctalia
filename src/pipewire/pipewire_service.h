@@ -1,9 +1,14 @@
 #pragma once
 
+#include "core/platform_backends.h"
+#include "core/platform_service.h"
 #include "pipewire/audio_glyphs.h"
+#include "pipewire/audio_types.h"
+#include "platform/freebsd/freebsd_oss_audio_impl.h"
 #include "system/v4l2_camera.h"
 
 #include <chrono>
+#include <concepts>
 #include <cstdint>
 #include <functional>
 #include <future>
@@ -25,74 +30,18 @@ class ConfigService;
 class IpcService;
 class WirePlumberMixer;
 
-struct AudioNode {
-  std::uint32_t id = 0;
-  std::string name;
-  std::string description;
-  std::string applicationName;
-  std::string applicationId;
-  std::string applicationBinary;
-  std::string streamTitle;
-  std::string iconName;
-  std::string mediaClass; // "Audio/Sink", "Audio/Source"
-  // Explicit output route of a program stream (metadata "target.object"): routePinned is set while
-  // the stream does not follow the default sink; routeSinkId is the resolved sink node id, or 0 when
-  // the pinned target no longer exists.
-  bool routePinned = false;
-  std::uint32_t routeSinkId = 0;
-  float volume = 1.0F;
-  bool muted = false;
-  std::uint32_t channelCount = 0;
-  bool isDefault = false;
-  bool available = true; // false for a device whose active route is unavailable (e.g. unplugged HDMI)
-
-  bool operator==(const AudioNode&) const = default;
-};
-
-// User-facing label for a sink/source: PipeWire's human-readable node description, falling back to
-// the node name.
-std::string audioDeviceLabel(const AudioNode& node);
-
-struct AudioState {
-  std::vector<AudioNode> sinks;
-  std::vector<AudioNode> sources;
-  std::vector<AudioNode> programOutputs; // "Stream/Output/Audio" (application playback streams)
-  std::uint32_t defaultSinkId = 0;
-  std::uint32_t defaultSourceId = 0;
-
-  bool operator==(const AudioState&) const = default;
-};
-
-enum class PrivacyCaptureKind : std::uint8_t {
-  Microphone,
-  Camera,
-  Screen,
-};
-
-struct PrivacyCapture {
-  PrivacyCaptureKind kind = PrivacyCaptureKind::Microphone;
-  std::uint32_t nodeId = 0;
-  std::string appName;
-
-  bool operator==(const PrivacyCapture&) const = default;
-};
-
-struct PrivacyState {
-  std::vector<PrivacyCapture> captures;
-
-  bool operator==(const PrivacyState&) const = default;
-};
-
-class PipeWireService {
+class PipeWireAudioImpl {
 public:
+  static constexpr bool kSupported = true;
+
   using ChangeCallback = std::function<void()>;
   using VolumePreviewCallback = std::function<void(bool isInput, std::uint32_t id, float volume, bool muted)>;
 
-  PipeWireService();
-  ~PipeWireService();
+  PipeWireAudioImpl();
+  ~PipeWireAudioImpl();
 
-  PipeWireService(const PipeWireService&) = delete;
-  PipeWireService& operator=(const PipeWireService&) = delete;
+  PipeWireAudioImpl(const PipeWireAudioImpl&) = delete;
+  PipeWireAudioImpl& operator=(const PipeWireAudioImpl&) = delete;
 
   void setChangeCallback(ChangeCallback callback) { m_changeCallback = std::move(callback); }
   void setVolumePreviewCallback(VolumePreviewCallback callback) { m_volumePreviewCallback = std::move(callback); }
@@ -154,7 +103,7 @@ public:
     bool muted = false;
   };
   struct NodeData {
-    PipeWireService* service = nullptr;
+    PipeWireAudioImpl* service = nullptr;
     std::uint32_t id = 0;
     std::uint64_t serial = 0;
     std::uint32_t clientId = 0;
@@ -200,7 +149,7 @@ public:
     spa_hook* listener = nullptr;
   };
   struct ClientData {
-    PipeWireService* service = nullptr;
+    PipeWireAudioImpl* service = nullptr;
     std::uint32_t id = 0;
     std::string name;
     std::string appId;
@@ -210,7 +159,7 @@ public:
     spa_hook* listener = nullptr;
   };
   struct DeviceData {
-    PipeWireService* service = nullptr;
+    PipeWireAudioImpl* service = nullptr;
     std::uint32_t id = 0;
     struct pw_device* proxy = nullptr;
     spa_hook* listener = nullptr;
@@ -338,3 +287,52 @@ private:
 
   void emitChanged();
 };
+
+namespace noctalia::platform {
+
+  template <typename T>
+  concept AudioServiceBackend = requires(
+      T& mutSvc, const T& constSvc, std::uint32_t id, float volume, bool muted, IpcService& ipc,
+      const ConfigService& config, WirePlumberMixer* mixer
+  ) {
+    { T::kSupported } -> std::convertible_to<bool>;
+    { mutSvc.setChangeCallback(std::function<void()>{}) } -> std::same_as<void>;
+    { mutSvc.setVolumePreviewCallback(std::function<void(bool, std::uint32_t, float, bool)>{}) } -> std::same_as<void>;
+    { mutSvc.setWirePlumberMixer(mixer) } -> std::same_as<void>;
+    { constSvc.fd() } -> std::convertible_to<int>;
+    { constSvc.cameraFd() } -> std::convertible_to<int>;
+    { constSvc.pollTimeoutMs() } -> std::convertible_to<int>;
+    { mutSvc.dispatch() } -> std::same_as<void>;
+    { mutSvc.dispatchCamera() } -> std::same_as<void>;
+    { constSvc.coreHandle() } -> std::same_as<pw_core*>;
+    { constSvc.loop() } -> std::same_as<pw_loop*>;
+    { constSvc.serverSupportsPassiveFollow() } -> std::same_as<bool>;
+    { constSvc.hasConnected() } -> std::same_as<bool>;
+    { constSvc.state() } -> std::same_as<const AudioState&>;
+    { constSvc.privacyState() } -> std::same_as<const PrivacyState&>;
+    { constSvc.defaultSink() } -> std::same_as<const AudioNode*>;
+    { constSvc.defaultSource() } -> std::same_as<const AudioNode*>;
+    { mutSvc.setSinkVolume(id, volume) } -> std::same_as<void>;
+    { mutSvc.setSinkMuted(id, muted) } -> std::same_as<void>;
+    { mutSvc.setDefaultSink(id) } -> std::same_as<void>;
+    { mutSvc.setSourceVolume(id, volume) } -> std::same_as<void>;
+    { mutSvc.setSourceMuted(id, muted) } -> std::same_as<void>;
+    { mutSvc.setDefaultSource(id) } -> std::same_as<void>;
+    { mutSvc.setVolume(volume) } -> std::same_as<void>;
+    { mutSvc.setMuted(muted) } -> std::same_as<void>;
+    { mutSvc.setMicVolume(volume) } -> std::same_as<void>;
+    { mutSvc.setMicMuted(muted) } -> std::same_as<void>;
+    { constSvc.emitVolumePreview(muted, id, volume) } -> std::same_as<void>;
+    { mutSvc.setProgramOutputVolume(id, volume) } -> std::same_as<void>;
+    { mutSvc.setProgramOutputMuted(id, muted) } -> std::same_as<void>;
+    { mutSvc.moveProgramOutput(id, id) } -> std::same_as<void>;
+    { mutSvc.registerIpc(ipc, config) } -> std::same_as<void>;
+    { constSvc.changeSerial() } -> std::convertible_to<std::uint64_t>;
+    { mutSvc.onMixerVolumeChanged(id, volume, muted) } -> std::same_as<void>;
+  };
+
+} // namespace noctalia::platform
+
+static_assert(noctalia::platform::AudioServiceBackend<NOCTALIA_AUDIO_SERVICE_IMPL>);
+
+class PipeWireService final : public noctalia::platform::ServiceShell<NOCTALIA_AUDIO_SERVICE_IMPL> {};

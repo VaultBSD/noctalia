@@ -3,12 +3,12 @@
 #include <algorithm>
 
 namespace {
-  bool routeMatchesDevice(const PipeWireService::DeviceRouteData& route, std::int32_t profileDevice) {
+  bool routeMatchesDevice(const PipeWireAudioImpl::DeviceRouteData& route, std::int32_t profileDevice) {
     return profileDevice == kAnyProfileDevice || route.device == profileDevice;
   }
 
   bool routeIsSelectable(
-      const PipeWireService::DeviceRouteData& route, std::uint32_t wantDirection, std::int32_t profileDevice
+      const PipeWireAudioImpl::DeviceRouteData& route, std::uint32_t wantDirection, std::int32_t profileDevice
   ) {
     return route.index >= 0
         && route.direction == wantDirection
@@ -17,7 +17,7 @@ namespace {
   }
 
   bool routeIsBetterCandidate(
-      const PipeWireService::DeviceRouteData& candidate, const PipeWireService::DeviceRouteData& current
+      const PipeWireAudioImpl::DeviceRouteData& candidate, const PipeWireAudioImpl::DeviceRouteData& current
   ) {
     const bool candidateAvailable = candidate.available == SPA_PARAM_AVAILABILITY_yes;
     const bool currentAvailable = current.available == SPA_PARAM_AVAILABILITY_yes;
@@ -28,9 +28,9 @@ namespace {
   }
 } // namespace
 
-const PipeWireService::DeviceRouteData*
+const PipeWireAudioImpl::DeviceRouteData*
 activeAudioDeviceRoute(AudioDeviceRoutes routes, std::uint32_t wantDirection, std::int32_t profileDevice) {
-  const PipeWireService::DeviceRouteData* best = nullptr;
+  const PipeWireAudioImpl::DeviceRouteData* best = nullptr;
   for (const auto& route : routes) {
     if (!routeIsSelectable(route, wantDirection, profileDevice)) {
       continue;
@@ -51,10 +51,10 @@ bool audioNodeRouteAvailable(
     return true;
   }
 
-  const auto matchesDirection = [wantDirection](const PipeWireService::DeviceRouteData& route) {
+  const auto matchesDirection = [wantDirection](const PipeWireAudioImpl::DeviceRouteData& route) {
     return route.direction == wantDirection;
   };
-  const auto matchesDevice = [wantDirection, profileDevice](const PipeWireService::DeviceRouteData& route) {
+  const auto matchesDevice = [wantDirection, profileDevice](const PipeWireAudioImpl::DeviceRouteData& route) {
     return route.direction == wantDirection && routeMatchesDevice(route, profileDevice);
   };
   return !std::ranges::any_of(nodeRoutes, matchesDirection) && !std::ranges::any_of(deviceRoutes, matchesDevice);

@@ -111,6 +111,7 @@ pam_dep             = cc.find_library('pam')
 dl_dep              = cpp.find_library('dl', required: false)
 threads_dep         = dependency('threads')
 lib80211_deps       = host_machine.system() == 'freebsd' ? [cpp.find_library('80211', required: true)] : []
+libmixer_deps       = host_machine.system() == 'freebsd' ? [cpp.find_library('mixer', required: true)] : []
 
 jemalloc_option = get_option('jemalloc')
 is_glibc = cpp.has_header('features.h') and cpp.get_define('__GLIBC__', prefix: '#include <features.h>') != ''
@@ -578,11 +579,14 @@ _noctalia_sources = files(
   'src/pipewire/wireplumber_mixer.cpp',
   'src/pipewire/privacy_filter.cpp',
   'src/pipewire/pipewire_spectrum.cpp',
+  'src/pipewire/pipewire_sound_output.cpp',
   'src/pipewire/sound_player.cpp',
   'src/platform/freebsd/freebsd_accounts_impl.cpp',
   'src/platform/freebsd/freebsd_backlight_backend.cpp',
   'src/platform/freebsd/freebsd_network_factory.cpp',
   'src/platform/freebsd/freebsd_network_service.cpp',
+  'src/platform/freebsd/freebsd_oss_audio_impl.cpp',
+  'src/platform/freebsd/freebsd_oss_sound_output.cpp',
   'src/scripting/luau_host.cpp',
   'src/scripting/plugin_catalog.cpp',
   'src/scripting/plugin_file_cache.cpp',
@@ -1092,7 +1096,7 @@ _noctalia_system_dependencies = [
   libwebp_dep,
   sndfile_dep,
   threads_dep,
-] + jemalloc_deps + lib80211_deps + (dl_dep.found() ? [dl_dep] : [])
+] + jemalloc_deps + lib80211_deps + libmixer_deps + (dl_dep.found() ? [dl_dep] : [])
 
 _noctalia_dependencies = _noctalia_system_dependencies + [
   fzy_dep,
@@ -1318,6 +1322,7 @@ if build_tests
     'fcitx_status',
     'format_units',
     'freebsd_network',
+    'freebsd_oss_audio',
     'freedesktop_key_file',
     'firefox_theme_manifest',
     'fixed_palette_json',
