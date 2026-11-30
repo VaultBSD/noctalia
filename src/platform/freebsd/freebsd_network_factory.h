@@ -6,7 +6,7 @@ class SystemBus;
 
 class FreebsdNetworkFactoryImpl {
 public:
-  static constexpr bool kSupported = false;
+  static constexpr bool kSupported = true;
 
-  static NetworkBackendBundle create(SystemBus* /*systemBus*/) { return {}; }
+  static NetworkBackendBundle create(SystemBus* systemBus);
 };

@@ -136,7 +136,7 @@ int main() {
 
 #ifdef __FreeBSD__
   static_assert(AccountsService::kSupported);
-  static_assert(!NetworkServiceFactory::kSupported);
+  static_assert(NetworkServiceFactory::kSupported);
   static_assert(!BluetoothService::kSupported);
   static_assert(!PowerProfilesService::kSupported);
   static_assert(!LogindService::kSupported);
