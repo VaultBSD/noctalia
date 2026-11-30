@@ -21,7 +21,7 @@
 #endif
 
 #ifndef NOCTALIA_POWER_PROFILES_IMPL
-#define NOCTALIA_POWER_PROFILES_IMPL FreebsdPowerProfilesStubImpl
+#define NOCTALIA_POWER_PROFILES_IMPL UpowerPowerProfilesImpl
 #endif
 
 #ifndef NOCTALIA_LOGIND_IMPL

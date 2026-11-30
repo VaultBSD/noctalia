@@ -143,7 +143,7 @@ int main() {
   static_assert(noctalia::platform::AudioServiceBackend<NOCTALIA_AUDIO_SERVICE_IMPL>);
   static_assert(noctalia::platform::SoundOutputBackend<NOCTALIA_SOUND_OUTPUT_IMPL>);
   static_assert(!BluetoothService::kSupported);
-  static_assert(!PowerProfilesService::kSupported);
+  static_assert(PowerProfilesService::kSupported);
   static_assert(!LogindService::kSupported);
   static_assert(!ModemManagerService::kSupported);
 #else
