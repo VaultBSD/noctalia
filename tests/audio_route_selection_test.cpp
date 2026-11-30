@@ -4,7 +4,7 @@
 #include <vector>
 
 int main() {
-  using Route = PipeWireService::DeviceRouteData;
+  using Route = PipeWireAudioImpl::DeviceRouteData;
   const std::vector<Route> outputRoutes = {
       Route{.index = 0, .device = 0, .direction = SPA_DIRECTION_OUTPUT, .priority = 100, .muted = false},
       Route{.index = 1, .device = 1, .direction = SPA_DIRECTION_OUTPUT, .priority = 200, .muted = true},

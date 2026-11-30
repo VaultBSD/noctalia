@@ -121,7 +121,7 @@ namespace {
       addNode(kOtherInputId, "test-other-input", "Audio/Source", 2, nullptr);
       service.m_defaultSourceName = "test-input";
       service.m_defaultSinkName = "test-output";
-      PipeWireService::DeviceData device;
+      PipeWireAudioImpl::DeviceData device;
       device.service = &service;
       device.id = kDeviceId;
       device.proxy = card.handle();
@@ -155,7 +155,7 @@ namespace {
       service.onNodeInfo(kInputId, &info);
     }
 
-    void route(bool device, std::uint32_t slot, const PipeWireService::DeviceRouteData& data) {
+    void route(bool device, std::uint32_t slot, const PipeWireAudioImpl::DeviceRouteData& data) {
       std::array<std::uint8_t, 128> propsBuffer{};
       spa_pod_builder propsBuilder = SPA_POD_BUILDER_INIT(propsBuffer.data(), propsBuffer.size());
       const auto* props = static_cast<spa_pod*>(spa_pod_builder_add_object(
@@ -188,13 +188,13 @@ namespace {
       return source->muted;
     }
 
-    PipeWireService service;
+    PipeWireAudioImpl service;
     NodeProxy input;
     DeviceProxy card;
 
   private:
     void addNode(std::uint32_t id, std::string name, std::string mediaClass, std::int32_t profile, pw_node* proxy) {
-      auto node = std::make_unique<PipeWireService::NodeData>();
+      auto node = std::make_unique<PipeWireAudioImpl::NodeData>();
       node->service = &service;
       node->id = id;
       node->name = std::move(name);
@@ -206,16 +206,16 @@ namespace {
     }
   };
 
-  const PipeWireService::DeviceRouteData kOutputRoute{
+  const PipeWireAudioImpl::DeviceRouteData kOutputRoute{
       .index = 100, .device = 0, .direction = SPA_DIRECTION_OUTPUT, .muted = true
   };
-  const PipeWireService::DeviceRouteData kOldInputRoute{
+  const PipeWireAudioImpl::DeviceRouteData kOldInputRoute{
       .index = 101, .device = 1, .direction = SPA_DIRECTION_INPUT, .priority = 1000, .muted = true
   };
-  const PipeWireService::DeviceRouteData kOtherInputRoute{
+  const PipeWireAudioImpl::DeviceRouteData kOtherInputRoute{
       .index = 102, .device = 2, .direction = SPA_DIRECTION_INPUT, .priority = 2000, .muted = true
   };
-  const PipeWireService::DeviceRouteData kNewInputRoute{
+  const PipeWireAudioImpl::DeviceRouteData kNewInputRoute{
       .index = 103, .device = 1, .direction = SPA_DIRECTION_INPUT, .priority = 10, .muted = false
   };
 

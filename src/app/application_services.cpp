@@ -1601,11 +1601,14 @@ void Application::initBrightnessAndPipewire() {
 
   try {
     m_pipewireService = std::make_unique<PipeWireService>();
-    m_wirePlumberMixer = std::make_unique<WirePlumberMixer>();
-    m_pipewireService->setWirePlumberMixer(m_wirePlumberMixer.get());
-    m_wirePlumberMixer->setChangeCallback([svc = m_pipewireService.get()](std::uint32_t id, float volume, bool muted) {
-      svc->onMixerVolumeChanged(id, volume, muted);
-    });
+    if constexpr (std::is_same_v<PipeWireService::ImplType, PipeWireAudioImpl>) {
+      m_wirePlumberMixer = std::make_unique<WirePlumberMixer>();
+      m_pipewireService->setWirePlumberMixer(m_wirePlumberMixer.get());
+      m_wirePlumberMixer->setChangeCallback([svc =
+                                                 m_pipewireService.get()](std::uint32_t id, float volume, bool muted) {
+        svc->onMixerVolumeChanged(id, volume, muted);
+      });
+    }
     m_easyEffectsService = std::make_unique<EasyEffectsService>();
     m_easyEffectsService->refreshProfiles();
     m_easyEffectsService->refreshActiveEffectsProfiles();

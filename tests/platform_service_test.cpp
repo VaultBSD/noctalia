@@ -6,6 +6,8 @@
 #include "dbus/modem/modem_manager_service.h"
 #include "dbus/network/network_service_factory.h"
 #include "dbus/power/power_profiles_service.h"
+#include "pipewire/pipewire_service.h"
+#include "pipewire/sound_player.h"
 #include "platform/freebsd/freebsd_accounts_impl.h"
 #include "tests/test_check.h"
 
@@ -137,6 +139,9 @@ int main() {
 #ifdef __FreeBSD__
   static_assert(AccountsService::kSupported);
   static_assert(NetworkServiceFactory::kSupported);
+  static_assert(PipeWireService::kSupported);
+  static_assert(noctalia::platform::AudioServiceBackend<NOCTALIA_AUDIO_SERVICE_IMPL>);
+  static_assert(noctalia::platform::SoundOutputBackend<NOCTALIA_SOUND_OUTPUT_IMPL>);
   static_assert(!BluetoothService::kSupported);
   static_assert(!PowerProfilesService::kSupported);
   static_assert(!LogindService::kSupported);
@@ -144,6 +149,9 @@ int main() {
 #else
   static_assert(AccountsService::kSupported);
   static_assert(NetworkServiceFactory::kSupported);
+  static_assert(PipeWireService::kSupported);
+  static_assert(noctalia::platform::AudioServiceBackend<NOCTALIA_AUDIO_SERVICE_IMPL>);
+  static_assert(noctalia::platform::SoundOutputBackend<NOCTALIA_SOUND_OUTPUT_IMPL>);
   static_assert(BluetoothService::kSupported);
   static_assert(PowerProfilesService::kSupported);
   static_assert(LogindService::kSupported);
