@@ -501,7 +501,7 @@ void MainLoop::run() {
 
     const auto pollStart = std::chrono::steady_clock::now();
     opStart = pollStart;
-    const int pollResult = ::poll(pollFds.data(), pollFds.size(), pollTimeout);
+    const int pollResult = ::poll(pollFds.data(), static_cast<nfds_t>(pollFds.size()), pollTimeout);
     ms = elapsedSince(pollStart);
     if (idleProfileEnabled()) {
       auto& profile = idleProfile();

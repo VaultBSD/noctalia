@@ -671,14 +671,15 @@ LockSurface::~LockSurface() {
   releaseCaptureTextures();
   m_connection.unregisterSurface(m_surface);
   if (m_lockSurface != nullptr) {
-    // If get_lock_surface raced with the output disappearing server-side, some
-    // compositors (e.g. Hyprland) silently drop the request without binding the
-    // new object id. The compositor otherwise sends the first configure event
-    // immediately, so "output gone and no configure ever received" identifies
-    // such a zombie proxy: sending its destructor request would be answered
-    // with a fatal invalid-object protocol error. Destroy it client-side only.
+    // If get_lock_surface raced with the output disappearing server-side, or the
+    // compositor immediately rejected the lock with ext_session_lock_v1::finished,
+    // some compositors (e.g. Hyprland) drop the request without binding the new
+    // object id. The compositor otherwise sends the first configure event right
+    // away, so "no configure received and output gone or lock finished"
+    // identifies such a zombie proxy: sending its destructor request would be
+    // answered with a fatal invalid-object protocol error. Destroy client-side.
     const bool outputGone = m_connection.findOutputByWl(m_output) == nullptr;
-    if (!m_receivedConfigure && outputGone) {
+    if (!m_receivedConfigure && (outputGone || m_lockFinished)) {
       wl_proxy_destroy(reinterpret_cast<wl_proxy*>(m_lockSurface));
     } else {
       ext_session_lock_surface_v1_destroy(m_lockSurface);

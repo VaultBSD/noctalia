@@ -33,6 +33,10 @@
 #include <unistd.h>
 #include <utility>
 
+#ifdef __FreeBSD__
+extern char** environ;
+#endif
+
 namespace {
 
   constexpr Logger kLog("process");
@@ -42,6 +46,13 @@ namespace {
   // otherwise idle (a plugin stream waiting for its next line) checks the flag this often.
   constexpr std::chrono::milliseconds kCancelCheckInterval{1000};
   constexpr std::chrono::milliseconds kProcessCommandLineCacheTtl{250};
+#ifdef __FreeBSD__
+  // FreeBSD's default ~/.profile runs `fortune freebsd-tips`, which would prepend random text
+  // to stdout on every login shell invocation.
+  constexpr const char* kShellExecFlag = "-c";
+#else
+  constexpr const char* kShellExecFlag = "-lc";
+#endif
 
   void writePipeOrIgnore(int fd, const void* data, size_t len) {
     const auto* p = reinterpret_cast<const char*>(data);
@@ -385,6 +396,8 @@ namespace {
     if (fd >= 0) {
       return static_cast<int>(fd);
     }
+#else
+    (void)pid;
 #endif
     return -1;
   }
@@ -573,7 +586,7 @@ namespace {
           break;
         }
       } else if (!exited) {
-        if (!deadline.has_value()) {
+        if (!deadline.has_value() && options.cancel == nullptr) {
           exitCode = waitBlocking(pid);
           exited = true;
           continue;
@@ -734,6 +747,7 @@ namespace {
     ::_exit(127);
   }
 
+#ifdef __linux__
   // Only alphanum, ':', '_' and '.' allowed in systemd unit names
   std::string escapeSystemdUnitName(const std::string& input) {
     std::string res;
@@ -828,6 +842,7 @@ namespace {
         runOptions
     );
   }
+#endif
 } // namespace
 
 namespace process {
@@ -924,14 +939,16 @@ namespace process {
     if (command.empty()) {
       return false;
     }
-    return doubleForkExecDetached({"/bin/sh", "-lc", command}, nullptr, {}, {}, env);
+    return doubleForkExecDetached({"/bin/sh", kShellExecFlag, command}, nullptr, {}, {}, env);
   }
 
   bool runAsync(const std::string& command, RunCallbacks callbacks, RunOptions options) {
     if (command.empty()) {
       return false;
     }
-    return runAsync(std::vector<std::string>{"/bin/sh", "-lc", command}, std::move(callbacks), std::move(options));
+    return runAsync(
+        std::vector<std::string>{"/bin/sh", kShellExecFlag, command}, std::move(callbacks), std::move(options)
+    );
   }
 
   std::optional<int> launchDetachedTracked(const std::vector<std::string>& args) {
@@ -1036,7 +1053,7 @@ namespace process {
     if (command.empty()) {
       return {-1, {}, {}};
     }
-    return runSyncProcess(std::vector<std::string>{"/bin/sh", "-lc", command}, options);
+    return runSyncProcess(std::vector<std::string>{"/bin/sh", kShellExecFlag, command}, options);
   }
 
   bool launchFirstAvailable(std::initializer_list<std::initializer_list<const char*>> commandVariants) {
@@ -1085,6 +1102,8 @@ namespace process {
     if (runningUnderSystemdUserManager()) {
       return startSystemdService(args, activationToken, workingDir, appName);
     }
+#else
+    (void)appName;
 #endif
     return runAsync(args, activationToken, workingDir);
   }

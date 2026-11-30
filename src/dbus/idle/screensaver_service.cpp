@@ -1,6 +1,7 @@
 #include "dbus/idle/screensaver_service.h"
 
 #include "core/log.h"
+#include "core/platform_backends.h"
 #include "dbus/system_bus.h"
 
 #include <algorithm>
@@ -168,6 +169,10 @@ void ScreenSaverService::registerScreenSaver() {
 }
 
 void ScreenSaverService::registerLogindIdleMonitor(SystemBus* systemBus) {
+  if constexpr (!noctalia::platform::kHasLogind) {
+    (void)systemBus;
+    return;
+  }
   if (systemBus == nullptr) {
     return;
   }

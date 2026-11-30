@@ -1,5 +1,7 @@
 #include "render/core/color.h"
 
+#include "util/string_utils.h"
+
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -298,7 +300,7 @@ static bool parseCssColor(std::string_view text, Color& out, bool allowNamedColo
   auto parseAlpha = [&](std::string_view& sv, float& result) -> bool {
     skipSpaces(sv);
     float v = 0.0F;
-    const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), v);
+    const auto [ptr, ec] = StringUtils::fromCharsFloat(sv.data(), sv.data() + sv.size(), v);
     if (ec != std::errc{}) {
       return false;
     }
@@ -322,7 +324,7 @@ static bool parseCssColor(std::string_view text, Color& out, bool allowNamedColo
     auto parseChannel = [&](std::string_view& sv, float& result) -> bool {
       skipSpaces(sv);
       float v = 0.0F;
-      const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), v);
+      const auto [ptr, ec] = StringUtils::fromCharsFloat(sv.data(), sv.data() + sv.size(), v);
       if (ec != std::errc{}) {
         return false;
       }
@@ -374,7 +376,7 @@ static bool parseCssColor(std::string_view text, Color& out, bool allowNamedColo
     auto parseHue = [&](std::string_view& sv, float& result) -> bool {
       skipSpaces(sv);
       float v = 0.0F;
-      const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), v);
+      const auto [ptr, ec] = StringUtils::fromCharsFloat(sv.data(), sv.data() + sv.size(), v);
       if (ec != std::errc{}) {
         return false;
       }
@@ -399,7 +401,7 @@ static bool parseCssColor(std::string_view text, Color& out, bool allowNamedColo
     auto parsePercent = [&](std::string_view& sv, float& result) -> bool {
       skipSpaces(sv);
       float v = 0.0F;
-      const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), v);
+      const auto [ptr, ec] = StringUtils::fromCharsFloat(sv.data(), sv.data() + sv.size(), v);
       if (ec != std::errc{}) {
         return false;
       }

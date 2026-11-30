@@ -99,7 +99,7 @@ namespace {
         header->cmsg_len = CMSG_LEN(sizeof(int));
         std::memcpy(CMSG_DATA(header), &fd, sizeof(int));
       }
-      TEST_CHECK(::sendmsg(m_peer, &message, MSG_NOSIGNAL) == static_cast<ssize_t>(payload.size()));
+      TEST_CHECK(::sendmsg(m_peer, &message, MSG_NOSIGNAL | MSG_EOR) == static_cast<ssize_t>(payload.size()));
     }
 
     void closePeer() {

@@ -1,5 +1,6 @@
 #include "system/v4l2_camera.h"
 
+#include "core/platform_backends.h"
 #include "util/string_utils.h"
 
 #include <algorithm>
@@ -116,6 +117,9 @@ std::vector<std::string> v4l2CameraApps(
 }
 
 V4l2CameraWatch::V4l2CameraWatch() {
+  if constexpr (!noctalia::platform::kHasV4l2Camera) {
+    return;
+  }
   // Only attribute changes: /dev sees constant opens of other nodes, which must not wake the shell.
   m_devWd = m_inotify.watch("/dev", IN_ATTRIB).value_or(-1);
   watchDevices();

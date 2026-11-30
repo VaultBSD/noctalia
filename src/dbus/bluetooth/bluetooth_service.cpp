@@ -261,15 +261,15 @@ namespace {
 
 } // namespace
 
-struct BluetoothService::Impl {
-  BluetoothService& self;
+struct BluezBluetoothImpl::Impl {
+  BluezBluetoothImpl& self;
   SystemBus& bus;
   std::unique_ptr<sdbus::IProxy> root; // ObjectManager on "/"
   std::unique_ptr<sdbus::IProxy> adapter;
   std::unordered_map<std::string, std::unique_ptr<sdbus::IProxy>> objectProxies;
   std::string adapterPath;
 
-  Impl(BluetoothService& s, SystemBus& b) : self(s), bus(b) {}
+  Impl(BluezBluetoothImpl& s, SystemBus& b) : self(s), bus(b) {}
 
   sdbus::IProxy* ensureObjectProxy(const std::string& path) {
     auto it = objectProxies.find(path);
@@ -464,7 +464,7 @@ struct BluetoothService::Impl {
   }
 };
 
-BluetoothService::BluetoothService(SystemBus& bus, UPowerService* upowerService)
+BluezBluetoothImpl::BluezBluetoothImpl(SystemBus& bus, UPowerService* upowerService)
     : m_impl(std::make_unique<Impl>(*this, bus)), m_upowerService(upowerService) {
   m_impl->root = sdbus::createProxy(bus.connection(), kBluezBusName, kRootPath);
 
@@ -482,12 +482,12 @@ BluetoothService::BluetoothService(SystemBus& bus, UPowerService* upowerService)
   refresh();
 }
 
-BluetoothService::~BluetoothService() = default;
+BluezBluetoothImpl::~BluezBluetoothImpl() = default;
 
-void BluetoothService::setStateCallback(StateCallback callback) { m_stateCallback = std::move(callback); }
-void BluetoothService::setDevicesCallback(DevicesCallback callback) { m_devicesCallback = std::move(callback); }
+void BluezBluetoothImpl::setStateCallback(StateCallback callback) { m_stateCallback = std::move(callback); }
+void BluezBluetoothImpl::setDevicesCallback(DevicesCallback callback) { m_devicesCallback = std::move(callback); }
 
-void BluetoothService::registerIpc(IpcService& ipc, const StateFeedbackCallback& stateFeedback) {
+void BluezBluetoothImpl::registerIpc(IpcService& ipc, const StateFeedbackCallback& stateFeedback) {
   auto setBluetooth = [this, stateFeedback](bool enabled) -> std::string {
     if (!hasStateSnapshot()) {
       return "error: bluetooth state unavailable\n";
@@ -544,7 +544,7 @@ void BluetoothService::registerIpc(IpcService& ipc, const StateFeedbackCallback&
   );
 }
 
-void BluetoothService::refresh() {
+void BluezBluetoothImpl::refresh() {
   if (m_impl == nullptr || m_impl->root == nullptr) {
     return;
   }
@@ -589,7 +589,7 @@ void BluetoothService::refresh() {
       });
 }
 
-void BluetoothService::setPowered(bool enabled) {
+void BluezBluetoothImpl::setPowered(bool enabled) {
   if (m_impl->adapter == nullptr) {
     return;
   }
@@ -639,7 +639,7 @@ void BluetoothService::setPowered(bool enabled) {
   }
 }
 
-void BluetoothService::setDiscoverable(bool enabled) {
+void BluezBluetoothImpl::setDiscoverable(bool enabled) {
   if (m_impl->adapter == nullptr) {
     return;
   }
@@ -657,7 +657,7 @@ void BluetoothService::setDiscoverable(bool enabled) {
   }
 }
 
-void BluetoothService::setPairable(bool enabled) {
+void BluezBluetoothImpl::setPairable(bool enabled) {
   if (m_impl->adapter == nullptr) {
     return;
   }
@@ -675,7 +675,7 @@ void BluetoothService::setPairable(bool enabled) {
   }
 }
 
-void BluetoothService::startDiscovery() {
+void BluezBluetoothImpl::startDiscovery() {
   if (m_impl->adapter == nullptr) {
     return;
   }
@@ -692,7 +692,7 @@ void BluetoothService::startDiscovery() {
   }
 }
 
-void BluetoothService::stopDiscovery() {
+void BluezBluetoothImpl::stopDiscovery() {
   if (m_impl->adapter == nullptr) {
     return;
   }
@@ -709,7 +709,7 @@ void BluetoothService::stopDiscovery() {
   }
 }
 
-bool BluetoothService::connect(const std::string& devicePath) {
+bool BluezBluetoothImpl::connect(const std::string& devicePath) {
   m_localDeviceRequests[devicePath] = true;
   if (!dispatchConnect(devicePath, {})) {
     m_localDeviceRequests.erase(devicePath);
@@ -718,7 +718,7 @@ bool BluetoothService::connect(const std::string& devicePath) {
   return true;
 }
 
-bool BluetoothService::dispatchConnect(const std::string& devicePath, std::function<void()> onReply) {
+bool BluezBluetoothImpl::dispatchConnect(const std::string& devicePath, std::function<void()> onReply) {
   auto* proxy = m_impl->deviceProxy(devicePath);
   if (proxy == nullptr) {
     return false;
@@ -764,7 +764,7 @@ bool BluetoothService::dispatchConnect(const std::string& devicePath, std::funct
   }
 }
 
-bool BluetoothService::disconnectDevice(const std::string& devicePath) {
+bool BluezBluetoothImpl::disconnectDevice(const std::string& devicePath) {
   auto* proxy = m_impl->deviceProxy(devicePath);
   if (proxy == nullptr) {
     return false;
@@ -789,7 +789,7 @@ bool BluetoothService::disconnectDevice(const std::string& devicePath) {
   }
 }
 
-bool BluetoothService::pair(const std::string& devicePath) {
+bool BluezBluetoothImpl::pair(const std::string& devicePath) {
   auto* proxy = m_impl->deviceProxy(devicePath);
   if (proxy == nullptr) {
     return false;
@@ -828,7 +828,7 @@ bool BluetoothService::pair(const std::string& devicePath) {
   }
 }
 
-void BluetoothService::setTrusted(const std::string& devicePath, bool trusted) {
+void BluezBluetoothImpl::setTrusted(const std::string& devicePath, bool trusted) {
   auto* proxy = m_impl->deviceProxy(devicePath);
   if (proxy == nullptr) {
     return;
@@ -847,7 +847,7 @@ void BluetoothService::setTrusted(const std::string& devicePath, bool trusted) {
   }
 }
 
-void BluetoothService::forget(const std::string& devicePath) {
+void BluezBluetoothImpl::forget(const std::string& devicePath) {
   if (m_impl->adapter == nullptr) {
     return;
   }
@@ -871,12 +871,12 @@ void BluetoothService::forget(const std::string& devicePath) {
   }
 }
 
-BluetoothDeviceInfo* BluetoothService::findDevice(const std::string& path) {
+BluetoothDeviceInfo* BluezBluetoothImpl::findDevice(const std::string& path) {
   auto it = std::ranges::find(m_devices, path, &BluetoothDeviceInfo::path);
   return it == m_devices.end() ? nullptr : &*it;
 }
 
-void BluetoothService::notifyConnectionChange(const BluetoothDeviceInfo& dev) {
+void BluezBluetoothImpl::notifyConnectionChange(const BluetoothDeviceInfo& dev) {
   // Consumed even with notifications off so a later toggle does not inherit stale entries.
   if (auto it = m_localDeviceRequests.find(dev.path);
       it != m_localDeviceRequests.end() && it->second == dev.connected) {
@@ -896,7 +896,7 @@ void BluetoothService::notifyConnectionChange(const BluetoothDeviceInfo& dev) {
   notify::info(i18n::tr("notifications.internal.bluetooth"), i18n::tr(titleKey, "device", dev.alias), "");
 }
 
-void BluetoothService::settleLocalDeviceRequest(const std::string& devicePath) {
+void BluezBluetoothImpl::settleLocalDeviceRequest(const std::string& devicePath) {
   auto it = m_localDeviceRequests.find(devicePath);
   if (it == m_localDeviceRequests.end()) {
     return;
@@ -909,7 +909,7 @@ void BluetoothService::settleLocalDeviceRequest(const std::string& devicePath) {
   }
 }
 
-BluetoothStateChangeOrigin BluetoothService::consumePoweredChangeOrigin(bool powered) {
+BluetoothStateChangeOrigin BluezBluetoothImpl::consumePoweredChangeOrigin(bool powered) {
   if (!m_pendingLocalPowered.has_value()) {
     return BluetoothStateChangeOrigin::External;
   }
@@ -918,16 +918,16 @@ BluetoothStateChangeOrigin BluetoothService::consumePoweredChangeOrigin(bool pow
   return matchesLocalRequest ? BluetoothStateChangeOrigin::Noctalia : BluetoothStateChangeOrigin::External;
 }
 
-void BluetoothService::setConnectWhenEnabled(bool enabled) {
+void BluezBluetoothImpl::setConnectWhenEnabled(bool enabled) {
   m_connectWhenEnabled = enabled;
   if (!enabled) {
     cancelConnectPass();
   }
 }
 
-void BluetoothService::setConnectionNotifications(bool enabled) { m_connectionNotifications = enabled; }
+void BluezBluetoothImpl::setConnectionNotifications(bool enabled) { m_connectionNotifications = enabled; }
 
-void BluetoothService::requestConnectPass() {
+void BluezBluetoothImpl::requestConnectPass() {
   if (!m_connectWhenEnabled || !m_state.powered || m_connectPassActive) {
     return;
   }
@@ -936,7 +936,7 @@ void BluetoothService::requestConnectPass() {
   m_connectPassTimer.start(std::chrono::seconds(2), [this] { startConnectPass(); });
 }
 
-void BluetoothService::cancelConnectPass() {
+void BluezBluetoothImpl::cancelConnectPass() {
   m_connectPassTimer.stop();
   m_connectQueue.clear();
   m_connectPassActive = false;
@@ -944,7 +944,7 @@ void BluetoothService::cancelConnectPass() {
   ++m_connectPassGeneration;
 }
 
-void BluetoothService::startConnectPass() {
+void BluezBluetoothImpl::startConnectPass() {
   if (!m_state.powered) {
     cancelConnectPass();
     return;
@@ -956,7 +956,7 @@ void BluetoothService::startConnectPass() {
   connectNextQueued();
 }
 
-void BluetoothService::connectNextQueued() {
+void BluezBluetoothImpl::connectNextQueued() {
   while (!m_connectQueue.empty()) {
     const std::string path = std::move(m_connectQueue.front());
     m_connectQueue.pop_front();
@@ -978,13 +978,13 @@ void BluetoothService::connectNextQueued() {
   m_connectPassActive = false;
 }
 
-void BluetoothService::emitState(BluetoothStateChangeOrigin origin) {
+void BluezBluetoothImpl::emitState(BluetoothStateChangeOrigin origin) {
   if (m_stateCallback) {
     m_stateCallback(m_state, origin);
   }
 }
 
-void BluetoothService::emitDevices() {
+void BluezBluetoothImpl::emitDevices() {
   // Merged on emit so devices adopted between UPower ticks pick up their battery.
   applyUPowerBattery();
   if (m_devicesCallback) {
@@ -992,13 +992,13 @@ void BluetoothService::emitDevices() {
   }
 }
 
-void BluetoothService::refreshBatteryFromUPower() {
+void BluezBluetoothImpl::refreshBatteryFromUPower() {
   if (applyUPowerBattery() && m_devicesCallback) {
     m_devicesCallback(m_devices);
   }
 }
 
-bool BluetoothService::applyUPowerBattery() {
+bool BluezBluetoothImpl::applyUPowerBattery() {
   if (m_upowerService == nullptr) {
     return false;
   }

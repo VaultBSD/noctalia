@@ -10,12 +10,45 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#ifdef __FreeBSD__
+#include <sys/sysctl.h>
+#endif
 #include <system_error>
 #include <unistd.h>
 #include <utility>
 #include <vector>
 
 namespace paths {
+
+  std::optional<std::filesystem::path> executablePath() {
+#ifdef __FreeBSD__
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1};
+    std::size_t length = 0;
+    if (::sysctl(mib, 4, nullptr, &length, nullptr, 0) != 0 || length == 0) {
+      return std::nullopt;
+    }
+    std::string buffer(length, '\0');
+    if (::sysctl(mib, 4, buffer.data(), &length, nullptr, 0) != 0 || length == 0) {
+      return std::nullopt;
+    }
+    while (!buffer.empty() && buffer.back() == '\0') {
+      buffer.pop_back();
+    }
+    if (buffer.empty()) {
+      return std::nullopt;
+    }
+    return std::filesystem::path(buffer);
+#else
+    std::array<char, 4096> buffer{};
+    const ssize_t count = ::readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);
+    if (count <= 0 || static_cast<std::size_t>(count) >= buffer.size() - 1) {
+      return std::nullopt;
+    }
+
+    buffer[static_cast<std::size_t>(count)] = '\0';
+    return std::filesystem::path(buffer.data());
+#endif
+  }
 
   namespace {
 
@@ -39,17 +72,6 @@ namespace paths {
 
       std::error_code ec;
       return std::filesystem::exists(root / "translations" / "en.json", ec);
-    }
-
-    std::optional<std::filesystem::path> executablePath() {
-      std::array<char, 4096> buffer{};
-      const ssize_t count = ::readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);
-      if (count <= 0 || static_cast<std::size_t>(count) >= buffer.size() - 1) {
-        return std::nullopt;
-      }
-
-      buffer[static_cast<std::size_t>(count)] = '\0';
-      return std::filesystem::path(buffer.data());
     }
 
     void appendUnique(std::vector<std::filesystem::path>& candidates, const std::filesystem::path& candidate) {

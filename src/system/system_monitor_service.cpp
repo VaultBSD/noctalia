@@ -1,6 +1,7 @@
 #include "system/system_monitor_service.h"
 
 #include "core/log.h"
+#include "core/platform_backends.h"
 #include "system/cpu_freq.h"
 #include "system/cpu_stat.h"
 #include "system/cpu_temp_sensor.h"
@@ -19,6 +20,14 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#ifdef __FreeBSD__
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <net/if_dl.h>
+#include <sys/socket.h>
+#include <sys/sysctl.h>
+#include <vm/vm_param.h>
+#endif
 #include <sys/statvfs.h>
 #include <unordered_map>
 #include <vector>
@@ -143,8 +152,18 @@ namespace {
 
   // Tunnels, bridges and VLANs have no device link; their traffic also crosses a physical interface.
   bool isPhysicalInterface(const std::string& iface) {
+#ifdef __FreeBSD__
+    for (std::string_view prefix :
+         {"lo", "bridge", "tun", "tap", "wg", "gif", "gre", "pflog", "pfsync", "enc", "vlan", "epair"}) {
+      if (iface.starts_with(prefix)) {
+        return false;
+      }
+    }
+    return !iface.empty();
+#else
     std::error_code ec;
     return std::filesystem::exists(std::filesystem::path{"/sys/class/net"} / iface / "device", ec);
+#endif
   }
 
   double netRxFromStats(const SystemStats& stats, std::string_view interfaceName) {
@@ -568,6 +587,17 @@ namespace {
   constexpr Logger kLog("sysmon");
 
   std::uint64_t readZfsEvictableArcKb() {
+#ifdef __FreeBSD__
+    std::uint64_t arcSize = 0;
+    std::uint64_t arcMin = 0;
+    std::size_t sizeLen = sizeof(arcSize);
+    std::size_t minLen = sizeof(arcMin);
+    if (::sysctlbyname("kstat.zfs.misc.arcstats.size", &arcSize, &sizeLen, nullptr, 0) != 0
+        || ::sysctlbyname("kstat.zfs.misc.arcstats.c_min", &arcMin, &minLen, nullptr, 0) != 0) {
+      return 0;
+    }
+    return arcSize > arcMin ? (arcSize - arcMin) / 1024ULL : 0;
+#else
     std::ifstream file{"/proc/spl/kstat/zfs/arcstats"};
     if (!file.is_open()) {
       return 0;
@@ -595,6 +625,7 @@ namespace {
       return (arcSize - arcMin) / 1024;
     }
     return 0;
+#endif
   }
 
 } // namespace
@@ -1236,12 +1267,21 @@ void SystemMonitorService::logDetectedSources() {
   const auto net = readNetBytes();
   const auto load = readLoadAvg();
 
+#ifdef __FreeBSD__
+  kLog.info(
+      "detected stats sources: cpu={} memory={} network={} load={} disk=getmntinfo",
+      cpu.has_value() ? "sysctl" : "unavailable", mem.has_value() ? "sysctl" : "unavailable",
+      net.has_value() ? std::format("getifaddrs ({} active)", net->size()) : std::string{"unavailable"},
+      load.has_value() ? "getloadavg" : "unavailable"
+  );
+#else
   kLog.info(
       "detected stats sources: cpu={} memory={} network={} load={} disk=statvfs",
       cpu.has_value() ? "/proc/stat" : "unavailable", mem.has_value() ? "/proc/meminfo" : "unavailable",
       net.has_value() ? std::format("/proc/net/dev ({} active)", net->size()) : std::string{"unavailable"},
       load.has_value() ? "/proc/loadavg" : "unavailable"
   );
+#endif
 
   const auto cpuTemp = readCpuTempSensor(pollCfg);
   if (cpuTemp.reading.has_value()) {
@@ -1605,6 +1645,67 @@ void SystemMonitorService::releaseGpuReaders() {
 }
 
 std::optional<SystemMonitorService::MemData> SystemMonitorService::readMemoryKb() {
+#ifdef __FreeBSD__
+  auto readSysctlU64 = [](const char* name) -> std::optional<std::uint64_t> {
+    std::uint64_t value = 0;
+    std::size_t len = sizeof(value);
+    if (::sysctlbyname(name, &value, &len, nullptr, 0) == 0 && len == sizeof(value)) {
+      return value;
+    }
+    std::uint32_t value32 = 0;
+    len = sizeof(value32);
+    if (::sysctlbyname(name, &value32, &len, nullptr, 0) == 0 && len == sizeof(value32)) {
+      return static_cast<std::uint64_t>(value32);
+    }
+    return std::nullopt;
+  };
+
+  const auto physmem = readSysctlU64("hw.physmem");
+  const auto pageSize = readSysctlU64("hw.pagesize");
+  const auto freePages = readSysctlU64("vm.stats.vm.v_free_count");
+  const auto inactivePages = readSysctlU64("vm.stats.vm.v_inactive_count");
+  const auto laundryPages = readSysctlU64("vm.stats.vm.v_laundry_count").value_or(0);
+  if (!physmem.has_value()
+      || !pageSize.has_value()
+      || !freePages.has_value()
+      || !inactivePages.has_value()
+      || *physmem == 0
+      || *pageSize == 0) {
+    return std::nullopt;
+  }
+
+  const std::uint64_t totalKb = *physmem / 1024ULL;
+  std::uint64_t availableKb = ((*freePages + *inactivePages + laundryPages) * *pageSize) / 1024ULL;
+  availableKb = std::min(availableKb + readZfsEvictableArcKb(), totalKb);
+
+  std::uint64_t swapTotalKb = 0;
+  std::uint64_t swapUsedKb = 0;
+  int mib[16];
+  std::size_t mibLen = sizeof(mib) / sizeof(mib[0]);
+  if (::sysctlnametomib("vm.swap_info", mib, &mibLen) == 0 && mibLen + 1 <= sizeof(mib) / sizeof(mib[0])) {
+    for (int idx = 0;; ++idx) {
+      mib[mibLen] = idx;
+      xswdev xsw{};
+      std::size_t xswSize = sizeof(xsw);
+      if (::sysctl(mib, static_cast<u_int>(mibLen + 1), &xsw, &xswSize, nullptr, 0) != 0) {
+        break;
+      }
+      if (xsw.xsw_nblks > 0) {
+        swapTotalKb += (static_cast<std::uint64_t>(xsw.xsw_nblks) * *pageSize) / 1024ULL;
+        swapUsedKb += (static_cast<std::uint64_t>(std::max(0, xsw.xsw_used)) * *pageSize) / 1024ULL;
+      }
+    }
+  } else if (const auto swapTotal = readSysctlU64("vm.swap_total"); swapTotal.has_value()) {
+    swapTotalKb = *swapTotal / 1024ULL;
+  }
+
+  MemData data;
+  data.totalKb = totalKb;
+  data.usedKb = totalKb - availableKb;
+  data.swapTotalKb = swapTotalKb;
+  data.swapUsedKb = std::min(swapUsedKb, swapTotalKb);
+  return data;
+#else
   std::ifstream file{"/proc/meminfo"};
   if (!file.is_open()) {
     return std::nullopt;
@@ -1649,6 +1750,7 @@ std::optional<SystemMonitorService::MemData> SystemMonitorService::readMemoryKb(
   data.swapTotalKb = swapTotalKb;
   data.swapUsedKb = swapTotalKb > swapFreeKb ? swapTotalKb - swapFreeKb : 0;
   return data;
+#endif
 }
 
 std::optional<double> SystemMonitorService::readCpuTempCelsius(const SystemConfig::MonitorConfig& config) {
@@ -1714,6 +1816,10 @@ SystemMonitorService::IntelGpuReader& SystemMonitorService::ensureIntelGpuReader
 }
 
 SystemMonitorService::GpuTempData SystemMonitorService::readGpuTempData(NvidiaDisplayDeviceState nvidiaDisplayState) {
+  if constexpr (!noctalia::platform::kHasGpuTelemetry) {
+    (void)nvidiaDisplayState;
+    return GpuTempData{};
+  }
   switch (nvidiaDisplayState) {
   case NvidiaDisplayDeviceState::Active: {
     const auto nvml = ensureNvmlReader().readGpuTempSensor();
@@ -1791,6 +1897,10 @@ SystemMonitorService::GpuTempData SystemMonitorService::readGpuTempData(NvidiaDi
 }
 
 SystemMonitorService::GpuUsageData SystemMonitorService::readGpuUsageData(NvidiaDisplayDeviceState nvidiaDisplayState) {
+  if constexpr (!noctalia::platform::kHasGpuTelemetry) {
+    (void)nvidiaDisplayState;
+    return GpuUsageData{};
+  }
   switch (nvidiaDisplayState) {
   case NvidiaDisplayDeviceState::Active:
     if (const auto gpuUsage = ensureNvmlReader().readGpuUsagePercent(); gpuUsage.has_value()) {
@@ -1837,6 +1947,9 @@ SystemMonitorService::GpuUsageData SystemMonitorService::readGpuUsageData(Nvidia
 }
 
 SystemMonitorService::GpuUsageData SystemMonitorService::readIntelGpuUsageData() {
+  if constexpr (!noctalia::platform::kHasGpuTelemetry) {
+    return GpuUsageData{};
+  }
   IntelGpuReader& reader = ensureIntelGpuReader();
   if (!reader.ready()) {
     return GpuUsageData{};
@@ -1848,6 +1961,9 @@ SystemMonitorService::GpuUsageData SystemMonitorService::readIntelGpuUsageData()
 }
 
 std::optional<SystemMonitorService::GpuVramData> SystemMonitorService::readIntelGpuVram() {
+  if constexpr (!noctalia::platform::kHasGpuTelemetry) {
+    return std::nullopt;
+  }
   IntelGpuReader& reader = ensureIntelGpuReader();
   if (!reader.ready()) {
     return std::nullopt;
@@ -1861,6 +1977,10 @@ std::optional<SystemMonitorService::GpuVramData> SystemMonitorService::readIntel
 
 std::optional<SystemMonitorService::GpuVramData>
 SystemMonitorService::readGpuVramData(NvidiaDisplayDeviceState nvidiaDisplayState) {
+  if constexpr (!noctalia::platform::kHasGpuTelemetry) {
+    (void)nvidiaDisplayState;
+    return std::nullopt;
+  }
   switch (nvidiaDisplayState) {
   case NvidiaDisplayDeviceState::Active: {
     const auto nvml = ensureNvmlReader().readGpuVram();
@@ -1919,6 +2039,32 @@ SystemMonitorService::readGpuVramData(NvidiaDisplayDeviceState nvidiaDisplayStat
 
 std::optional<std::unordered_map<std::string, SystemMonitorService::NetIfaceBytes>>
 SystemMonitorService::readNetBytes() {
+#ifdef __FreeBSD__
+  ifaddrs* ifap = nullptr;
+  if (::getifaddrs(&ifap) != 0 || ifap == nullptr) {
+    return std::nullopt;
+  }
+
+  std::unordered_map<std::string, NetIfaceBytes> result;
+  for (ifaddrs* ifa = ifap; ifa != nullptr; ifa = ifa->ifa_next) {
+    if (ifa->ifa_name == nullptr
+        || ifa->ifa_addr == nullptr
+        || ifa->ifa_addr->sa_family != AF_LINK
+        || (ifa->ifa_flags & IFF_LOOPBACK) != 0
+        || ifa->ifa_data == nullptr) {
+      continue;
+    }
+    const auto* data = static_cast<const if_data*>(ifa->ifa_data);
+    const std::uint64_t rxBytes = data->ifi_ibytes;
+    const std::uint64_t txBytes = data->ifi_obytes;
+    if (rxBytes == 0 && txBytes == 0) {
+      continue;
+    }
+    result[ifa->ifa_name] = {rxBytes, txBytes};
+  }
+  ::freeifaddrs(ifap);
+  return result;
+#else
   std::ifstream file{"/proc/net/dev"};
   if (!file.is_open()) {
     return std::nullopt;
@@ -1960,9 +2106,17 @@ SystemMonitorService::readNetBytes() {
   }
 
   return result;
+#endif
 }
 
 std::optional<std::array<double, 3>> SystemMonitorService::readLoadAvg() {
+#ifdef __FreeBSD__
+  std::array<double, 3> la{};
+  if (::getloadavg(la.data(), 3) != 3) {
+    return std::nullopt;
+  }
+  return la;
+#else
   std::ifstream file{"/proc/loadavg"};
   if (!file.is_open()) {
     return std::nullopt;
@@ -1974,4 +2128,5 @@ std::optional<std::array<double, 3>> SystemMonitorService::readLoadAvg() {
     return std::nullopt;
   }
   return la;
+#endif
 }

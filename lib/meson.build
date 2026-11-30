@@ -39,7 +39,12 @@ if not _noctalia_ui_gles2_dep.found()
   _noctalia_ui_gles2_dep = dependency('epoxy')
 endif
 
-if not _noctalia_ui_cc.has_header('stb/stb_image_resize2.h')
+_noctalia_ui_header_args = []
+if host_machine.system() == 'freebsd'
+  _noctalia_ui_header_args = ['-idirafter', '/usr/local/include']
+endif
+
+if not _noctalia_ui_cc.has_header('stb/stb_image_resize2.h', args: _noctalia_ui_header_args)
   error('noctalia-ui: stb/stb_image_resize2.h not found')
 endif
 
@@ -60,6 +65,7 @@ _noctalia_ui_system_dependencies = [
   dependency('glib-2.0'),
   dependency('gio-2.0'),
   dependency('nlohmann_json'),
+  dependency('threads'),
 ]
 
 # ── Compile arguments ─────────────────────────────────────────────────────────
@@ -68,7 +74,7 @@ _noctalia_ui_cpp_args = [
   '-fno-strict-aliasing', '-fno-strict-overflow',
   '-DNOCTALIA_UI_INSTALL_PREFIX="' + get_option('prefix') + '"',
   '-DNOCTALIA_UI_INSTALL_DATADIR="' + get_option('datadir') + '"',
-]
+] + _noctalia_ui_header_args
 
 # ── Wayland protocols bound by the library ────────────────────────────────────
 _noctalia_ui_wayland_scanner = find_program('wayland-scanner')
@@ -251,7 +257,7 @@ if get_variable('noctalia_ui_build_codecs', false)
     _noctalia_ui_wuffs_inc = [include_directories('third_party/wuffs', is_system: true)]
   endif
 
-  if not _noctalia_ui_cc.has_header('stb/stb_image_write.h')
+  if not _noctalia_ui_cc.has_header('stb/stb_image_write.h', args: _noctalia_ui_header_args)
     error('noctalia-ui: stb/stb_image_write.h not found')
   endif
 

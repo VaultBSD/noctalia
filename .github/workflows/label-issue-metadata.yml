@@ -51,6 +51,7 @@ jobs:
               "Gentoo-based": "gentoo",
               "Void": "void",
               "Void-based": "void",
+              "FreeBSD": "freebsd",
               "Other": "distro:other"
             };
 

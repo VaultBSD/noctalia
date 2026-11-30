@@ -1,5 +1,6 @@
 #include "system/lock_keys_service.h"
 
+#include "core/platform_backends.h"
 #include "wayland/wayland_connection.h"
 
 #include <charconv>
@@ -142,6 +143,10 @@ void LockKeysService::discoverSysfsLeds() {
   closeSysfsLeds();
   m_sysfsReadFailures = 0;
   m_sysfsDiscovered = true;
+
+  if constexpr (!noctalia::platform::kHasSysfsBacklight) {
+    return;
+  }
 
   const fs::path ledsDir{"/sys/class/leds"};
   std::error_code ec;

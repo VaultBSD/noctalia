@@ -8,6 +8,7 @@
 #include "core/deferred_call.h"
 #include "core/input/keybind_matcher.h"
 #include "core/log.h"
+#include "core/platform_backends.h"
 #include "dbus/accounts/accounts_service.h"
 #include "dbus/bluetooth/bluetooth_agent.h"
 #include "dbus/bluetooth/bluetooth_service.h"
@@ -18,9 +19,8 @@
 #include "dbus/network/inetwork_service.h"
 #include "dbus/network/iwd_secret_agent.h"
 #include "dbus/network/iwd_service.h"
-#include "dbus/network/network_manager_service.h"
 #include "dbus/network/network_secret_agent.h"
-#include "dbus/network/wpa_supplicant_service.h"
+#include "dbus/network/network_service_factory.h"
 #include "dbus/notification/kde_notification_client.h"
 #include "dbus/notification/notification_dbus_host.h"
 #include "dbus/notification/notification_service.h"
@@ -1213,157 +1213,169 @@ void Application::initSystemBusServices() {
   }
 
   if (m_systemBus != nullptr) {
-    if (m_systemBus->nameHasOwner("org.freedesktop.login1")) {
-      try {
-        m_logindService = std::make_unique<LogindService>(*m_systemBus);
-        m_logindService->setPrepareForSleepCallback([this](bool sleeping) {
-          // Idle grace overlay must not survive suspend; hide on both edges as a fallback when
-          // fade-complete cleanup races with process freeze.
-          m_idleGraceOverlay.hide();
-          if (sleeping) {
-            // Sleep-related locks must never offer passwordless unlock: revoke
-            // before handling the transition so locks already pending or engaged
-            // lose the window, and idempotently again after the lock armed below.
-            m_lockScreen.resetGracePeriod();
-            // Screen time must not accumulate across suspend even when lock-before-suspend is off.
-            m_screenTimeService.setSuspendPaused(true);
-            m_pluginServiceHost.onSleepChanged(true);
-            // The readiness hook releases the delay inhibit after the revealed lock frames are acknowledged.
-            if (m_skipLockOnNextSleep) {
-              // Noctalia-initiated suspend: skip lock-before-sleep (plain Suspend or already locked).
-              m_skipLockOnNextSleep = false;
-              m_releaseSleepDelayWhenLocked = false;
-              if (m_logindService != nullptr) {
-                m_logindService->releaseSleepDelayInhibit();
+    if constexpr (LogindService::kSupported) {
+      if (m_systemBus->nameHasOwner("org.freedesktop.login1")) {
+        try {
+          m_logindService = std::make_unique<LogindService>(*m_systemBus);
+          m_logindService->setPrepareForSleepCallback([this](bool sleeping) {
+            // Idle grace overlay must not survive suspend; hide on both edges as a fallback when
+            // fade-complete cleanup races with process freeze.
+            m_idleGraceOverlay.hide();
+            if (sleeping) {
+              // Sleep-related locks must never offer passwordless unlock: revoke
+              // before handling the transition so locks already pending or engaged
+              // lose the window, and idempotently again after the lock armed below.
+              m_lockScreen.resetGracePeriod();
+              // Screen time must not accumulate across suspend even when lock-before-suspend is off.
+              m_screenTimeService.setSuspendPaused(true);
+              m_pluginServiceHost.onSleepChanged(true);
+              // The readiness hook releases the delay inhibit after the revealed lock frames are acknowledged.
+              if (m_skipLockOnNextSleep) {
+                // Noctalia-initiated suspend: skip lock-before-sleep (plain Suspend or already locked).
+                m_skipLockOnNextSleep = false;
+                m_releaseSleepDelayWhenLocked = false;
+                if (m_logindService != nullptr) {
+                  m_logindService->releaseSleepDelayInhibit();
+                }
+                return;
               }
-              return;
-            }
-            if (!m_configService.shouldLockBeforeSuspend()) {
-              m_releaseSleepDelayWhenLocked = false;
-              if (m_logindService != nullptr) {
-                m_logindService->releaseSleepDelayInhibit();
+              if (!m_configService.shouldLockBeforeSuspend()) {
+                m_releaseSleepDelayWhenLocked = false;
+                if (m_logindService != nullptr) {
+                  m_logindService->releaseSleepDelayInhibit();
+                }
+                return;
               }
-              return;
-            }
-            if (m_lockScreen.isReadyForSleep()) {
-              m_releaseSleepDelayWhenLocked = false;
-              if (m_logindService != nullptr) {
-                m_logindService->releaseSleepDelayInhibit();
+              if (m_lockScreen.isReadyForSleep()) {
+                m_releaseSleepDelayWhenLocked = false;
+                if (m_logindService != nullptr) {
+                  m_logindService->releaseSleepDelayInhibit();
+                }
+                return;
               }
-              return;
-            }
-            m_releaseSleepDelayWhenLocked = true;
-            if (m_lockScreen.isActive()) {
+              m_releaseSleepDelayWhenLocked = true;
+              if (m_lockScreen.isActive()) {
+                m_lockScreen.prepareForSleep();
+                return;
+              }
+              if (!m_lockScreen.lock()) {
+                m_releaseSleepDelayWhenLocked = false;
+                if (m_logindService != nullptr) {
+                  m_logindService->releaseSleepDelayInhibit();
+                }
+                return;
+              }
+              // Deferred lock (no outputs yet) never reaches SessionLocked; do not block sleep.
+              // lock() re-armed grace above; a sleep-bound lock must never offer it.
               m_lockScreen.prepareForSleep();
-              return;
-            }
-            if (!m_lockScreen.lock()) {
-              m_releaseSleepDelayWhenLocked = false;
-              if (m_logindService != nullptr) {
-                m_logindService->releaseSleepDelayInhibit();
+              if (!m_lockScreen.isActive()) {
+                m_releaseSleepDelayWhenLocked = false;
+                if (m_logindService != nullptr) {
+                  m_logindService->releaseSleepDelayInhibit();
+                }
               }
               return;
             }
-            // Deferred lock (no outputs yet) never reaches SessionLocked; do not block sleep.
-            // lock() re-armed grace above; a sleep-bound lock must never offer it.
-            m_lockScreen.prepareForSleep();
-            if (!m_lockScreen.isActive()) {
-              m_releaseSleepDelayWhenLocked = false;
-              if (m_logindService != nullptr) {
-                m_logindService->releaseSleepDelayInhibit();
-              }
+            m_skipLockOnNextSleep = false;
+            m_releaseSleepDelayWhenLocked = false;
+            m_screenTimeService.setSuspendPaused(false);
+            if (m_configService.shouldLockBeforeSuspend() && m_logindService != nullptr) {
+              m_logindService->acquireSleepDelayInhibit();
             }
-            return;
-          }
-          m_skipLockOnNextSleep = false;
-          m_releaseSleepDelayWhenLocked = false;
-          m_screenTimeService.setSuspendPaused(false);
-          if (m_configService.shouldLockBeforeSuspend() && m_logindService != nullptr) {
-            m_logindService->acquireSleepDelayInhibit();
-          }
-          kLog.info("system resumed; rechecking night light and auto theme schedules");
-          // Drivers may discard glyph textures while suspended without reporting a
-          // full graphics reset. Re-rasterize them before the resumed surfaces paint.
-          m_renderContext.invalidateGlyphTexturesNextFrame();
-          // The lock surface's Wayland frame callback can go stale across suspend
-          // (the compositor stops presenting the locked surface, so the callback
-          // registered before the stall never fires). That leaves kickFrameLoop()
-          // blocked forever and the password field never repaints. Drop the stale
-          // callback and force an immediate repaint of the lock surfaces.
-          if (m_lockScreen.isActive()) {
-            m_lockScreen.forceRepaintAfterResume();
-            m_lockScreen.onSystemResumed();
-          }
-          m_weatherService.requestRefresh();
-          m_pluginServiceHost.onSleepChanged(false);
-          m_gammaService.reevaluateSchedule();
-          // Auto theme mode schedules with steady_clock timers, which do not advance while
-          // suspended. Re-resolve so a day/night boundary crossed during sleep is applied.
-          m_themeService.onAutoSchemeChanged();
-          // BlueZ property-change signals can be missed across the suspend window, leaving our
-          // cached adapter state stale. Re-sync now and again shortly after, since BlueZ may take a
-          // moment to restore the adapter on resume.
-          if (m_bluetoothService != nullptr) {
-            m_bluetoothService->refresh();
-            m_bluetoothResumeTimer.start(std::chrono::seconds(2), [this] {
-              if (m_bluetoothService != nullptr) {
-                m_bluetoothService->refresh();
-              }
-            });
-          }
-          requestAllSurfacesRedraw();
-          // The time poll deadline is monotonic and stalls across suspend; refresh clocks now.
-          DeferredCall::callLater([this] { m_timeService.forceTick(); });
-        });
-        kLog.info("logind sleep monitor active");
-        m_idleInhibitor.setLogindService(m_logindService.get());
-      } catch (const std::exception& e) {
-        kLog.warn("logind sleep monitor disabled: {}", e.what());
-        m_logindService.reset();
+            kLog.info("system resumed; rechecking night light and auto theme schedules");
+            // Drivers may discard glyph textures while suspended without reporting a
+            // full graphics reset. Re-rasterize them before the resumed surfaces paint.
+            m_renderContext.invalidateGlyphTexturesNextFrame();
+            // The lock surface's Wayland frame callback can go stale across suspend
+            // (the compositor stops presenting the locked surface, so the callback
+            // registered before the stall never fires). That leaves kickFrameLoop()
+            // blocked forever and the password field never repaints. Drop the stale
+            // callback and force an immediate repaint of the lock surfaces.
+            if (m_lockScreen.isActive()) {
+              m_lockScreen.forceRepaintAfterResume();
+              m_lockScreen.onSystemResumed();
+            }
+            m_weatherService.requestRefresh();
+            m_pluginServiceHost.onSleepChanged(false);
+            m_gammaService.reevaluateSchedule();
+            // Auto theme mode schedules with steady_clock timers, which do not advance while
+            // suspended. Re-resolve so a day/night boundary crossed during sleep is applied.
+            m_themeService.onAutoSchemeChanged();
+            // BlueZ property-change signals can be missed across the suspend window, leaving our
+            // cached adapter state stale. Re-sync now and again shortly after, since BlueZ may take a
+            // moment to restore the adapter on resume.
+            if (m_bluetoothService != nullptr) {
+              m_bluetoothService->refresh();
+              m_bluetoothResumeTimer.start(std::chrono::seconds(2), [this] {
+                if (m_bluetoothService != nullptr) {
+                  m_bluetoothService->refresh();
+                }
+              });
+            }
+            requestAllSurfacesRedraw();
+            // The time poll deadline is monotonic and stalls across suspend; refresh clocks now.
+            DeferredCall::callLater([this] { m_timeService.forceTick(); });
+          });
+          kLog.info("logind sleep monitor active");
+          m_idleInhibitor.setLogindService(m_logindService.get());
+        } catch (const std::exception& e) {
+          kLog.warn("logind sleep monitor disabled: {}", e.what());
+          m_logindService.reset();
+        }
+      } else {
+        kLog.info("logind not available on system bus; sleep monitor disabled");
       }
     } else {
-      kLog.info("logind not available on system bus; sleep monitor disabled");
+      kLog.info("logind service backend not implemented on this platform");
     }
 
-    try {
-      m_accountsService = std::make_unique<AccountsService>(*m_systemBus);
-      m_accountsService->setChangeCallback([this] {
-        m_panelManager.refresh();
-        m_settingsWindow.onExternalOptionsChanged();
-      });
-      kLog.info("accounts service active for uid {}", m_accountsService->sessionUid());
-    } catch (const std::exception& e) {
-      kLog.info("accounts service disabled: {}", e.what());
-      m_accountsService.reset();
-    }
-
-    try {
-      m_powerProfilesService = std::make_unique<PowerProfilesService>(*m_systemBus);
-      m_powerProfilesService->setChangeCallback(
-          [this, shouldRefreshControlCenter](const PowerProfilesState& state, PowerProfilesChangeOrigin origin) {
-            m_bar.refresh();
-            if (shouldRefreshControlCenter()) {
-              m_panelManager.refresh();
-            }
-
-            const std::string& active = state.activeProfile;
-            if (active.empty()) {
-              return;
-            }
-            onPowerProfileChangedForEvents(state, origin);
-          }
-      );
-      if (m_powerProfilesService->hasStateSnapshot() && !m_powerProfilesService->activeProfile().empty()) {
-        m_prevPowerProfileActiveForEvents = m_powerProfilesService->activeProfile();
-        kLog.info("power profiles active profile: {}", m_powerProfilesService->activeProfile());
-      } else if (!m_powerProfilesService->hasStateSnapshot()) {
-        kLog.info("power profiles service active (state loading asynchronously)");
-      } else {
-        kLog.info("power profiles service active");
+    if constexpr (AccountsService::kSupported && !std::default_initializable<AccountsService>) {
+      try {
+        m_accountsService = std::make_unique<AccountsService>(*m_systemBus);
+        m_accountsService->setChangeCallback([this] {
+          m_panelManager.refresh();
+          m_settingsWindow.onExternalOptionsChanged();
+        });
+        kLog.info("accounts service active for uid {}", m_accountsService->sessionUid());
+      } catch (const std::exception& e) {
+        kLog.info("accounts service disabled: {}", e.what());
+        m_accountsService.reset();
       }
-    } catch (const std::exception& e) {
-      kLog.warn("power profiles disabled: {}", e.what());
-      m_powerProfilesService.reset();
+    } else if constexpr (!AccountsService::kSupported) {
+      kLog.info("accounts service backend not implemented on this platform");
+    }
+
+    if constexpr (PowerProfilesService::kSupported) {
+      try {
+        m_powerProfilesService = std::make_unique<PowerProfilesService>(*m_systemBus);
+        m_powerProfilesService->setChangeCallback(
+            [this, shouldRefreshControlCenter](const PowerProfilesState& state, PowerProfilesChangeOrigin origin) {
+              m_bar.refresh();
+              if (shouldRefreshControlCenter()) {
+                m_panelManager.refresh();
+              }
+
+              const std::string& active = state.activeProfile;
+              if (active.empty()) {
+                return;
+              }
+              onPowerProfileChangedForEvents(state, origin);
+            }
+        );
+        if (m_powerProfilesService->hasStateSnapshot() && !m_powerProfilesService->activeProfile().empty()) {
+          m_prevPowerProfileActiveForEvents = m_powerProfilesService->activeProfile();
+          kLog.info("power profiles active profile: {}", m_powerProfilesService->activeProfile());
+        } else if (!m_powerProfilesService->hasStateSnapshot()) {
+          kLog.info("power profiles service active (state loading asynchronously)");
+        } else {
+          kLog.info("power profiles service active");
+        }
+      } catch (const std::exception& e) {
+        kLog.warn("power profiles disabled: {}", e.what());
+        m_powerProfilesService.reset();
+      }
+    } else {
+      kLog.info("power profiles service backend not implemented on this platform");
     }
 
     try {
@@ -1419,151 +1431,133 @@ void Application::initSystemBusServices() {
       m_keyboardBacklightService.reset();
     }
 
-    // NetworkManager is preferred, and its backend follows the bus name when NetworkManager starts later
-    // or restarts. When its unit is enabled but it is not running yet at startup, the backend waits for it:
-    // a wpa_supplicant on the bus then is NetworkManager's own. Otherwise a usable standalone wpa_supplicant
-    // or iwd takes over, and without one the NetworkManager backend still waits.
-    try {
-      m_networkService = std::make_unique<NetworkManagerService>(*m_systemBus);
-    } catch (const std::exception& e) {
-      kLog.warn("NetworkManager backend disabled: {}", e.what());
-    }
-    const bool nmWaiting = m_networkService != nullptr
-        && !m_networkService->available()
-        && m_systemBus->systemdUnitEnabled("NetworkManager.service");
-    if (nmWaiting) {
-      kLog.info("network service waiting for NetworkManager");
-    } else if (m_networkService == nullptr || !m_networkService->available()) {
-      try {
-        m_networkService = std::make_unique<WpaSupplicantService>(*m_systemBus);
-        kLog.info("network service active (wpa_supplicant)");
-      } catch (const std::exception& e) {
-        kLog.warn("wpa_supplicant unavailable ({}), trying iwd", e.what());
-        try {
-          m_networkService = std::make_unique<IwdService>(*m_systemBus);
-          kLog.info("network service active (iwd)");
-        } catch (const std::exception& e2) {
-          kLog.warn("iwd unavailable ({})", e2.what());
-        }
-      }
-    } else {
-      kLog.info("network service active");
-    }
+    if constexpr (NetworkServiceFactory::kSupported) {
+      NetworkBackendBundle networkBundle = NetworkServiceFactory::create(m_systemBus.get());
+      m_networkService = std::move(networkBundle.service);
+      m_networkSecretAgent = std::move(networkBundle.nmSecretAgent);
+      m_iwdSecretAgent = std::move(networkBundle.iwdSecretAgent);
 
-    if (m_networkService != nullptr) {
-      m_networkService->setChangeCallback(
-          [this, shouldRefreshControlCenter](const NetworkState& state, NetworkChangeOrigin origin) {
-            // NetworkManager leaving or returning is not a radio toggle.
-            if (m_networkService->available()) {
-              onNetworkStateChangedForEvents(state, origin);
+      if (m_networkService != nullptr) {
+        m_networkService->setChangeCallback(
+            [this, shouldRefreshControlCenter](const NetworkState& state, NetworkChangeOrigin origin) {
+              // NetworkManager leaving or returning is not a radio toggle.
+              if (m_networkService->available()) {
+                onNetworkStateChangedForEvents(state, origin);
+              }
+              m_externalIpService.onNetworkChanged();
+              m_bar.refresh();
+              if (shouldRefreshControlCenter()) {
+                m_panelManager.refresh();
+              }
             }
-            m_externalIpService.onNetworkChanged();
-            m_bar.refresh();
-            if (shouldRefreshControlCenter()) {
-              m_panelManager.refresh();
-            }
-          }
-      );
-      if (m_networkService->hasStateSnapshot()) {
-        m_prevWirelessEnabledForEvents = m_networkService->state().wirelessEnabled;
-      }
-      m_externalIpService.setNetworkService(m_networkService.get());
-      m_externalIpService.setChangeCallback([this, shouldRefreshControlCenter] {
-        m_bar.refresh();
-        if (shouldRefreshControlCenter()) {
-          m_panelManager.refresh();
+        );
+        if (m_networkService->hasStateSnapshot()) {
+          m_prevWirelessEnabledForEvents = m_networkService->state().wirelessEnabled;
         }
-      });
-      m_externalIpService.onNetworkChanged();
-    }
-    m_configService.addReloadCallback([this] { m_externalIpService.onConfigReload(); });
-
-    try {
-      m_networkSecretAgent = std::make_unique<NetworkSecretAgent>(*m_systemBus);
-    } catch (const std::exception& e) {
-      kLog.warn("network secret agent disabled: {}", e.what());
-      m_networkSecretAgent.reset();
-    }
-
-    // Initialize iwd secret agent if iwd is the active network service
-    if (auto* iwdService = dynamic_cast<IwdService*>(m_networkService.get())) {
-      try {
-        m_iwdSecretAgent = std::make_unique<IwdSecretAgent>(*m_systemBus);
-        iwdService->setSecretAgent(m_iwdSecretAgent.get());
-      } catch (const std::exception& e) {
-        kLog.warn("iwd secret agent disabled: {}", e.what());
-        m_iwdSecretAgent.reset();
-      }
-    }
-
-    try {
-      m_bluetoothService = std::make_unique<BluetoothService>(*m_systemBus, m_upowerService.get());
-      m_bluetoothService->setConnectWhenEnabled(m_configService.config().bluetooth.connectWhenEnabled);
-      m_bluetoothService->setConnectionNotifications(m_configService.config().bluetooth.connectionNotifications);
-      auto refreshBluetoothUi = [this, shouldRefreshControlCenter] {
-        m_bar.refresh();
-        if (shouldRefreshControlCenter()) {
-          m_panelManager.refresh();
-        }
-      };
-      m_bluetoothService->setStateCallback(
-          [this, refreshBluetoothUi](const BluetoothState& state, BluetoothStateChangeOrigin origin) {
-            onBluetoothStateChangedForEvents(state, origin);
-            refreshBluetoothUi();
-          }
-      );
-      m_bluetoothService->setDevicesCallback([refreshBluetoothUi](const std::vector<BluetoothDeviceInfo>& /*devices*/) {
-        refreshBluetoothUi();
-      });
-      if (m_bluetoothService->hasStateSnapshot()) {
-        m_prevBluetoothPoweredForEvents = m_bluetoothService->state().powered;
-      }
-      kLog.info("bluetooth service active");
-    } catch (const std::exception& e) {
-      kLog.warn("bluetooth service disabled: {}", e.what());
-      m_bluetoothService.reset();
-    }
-
-    if (m_bluetoothService != nullptr) {
-      try {
-        m_bluetoothAgent = std::make_unique<BluetoothAgent>(*m_systemBus);
-        m_bluetoothAgent->setRequestCallback([this](const BluetoothPairingRequest& /*request*/) {
-          // BlueZ cancels unanswered Agent1 requests after a few seconds, so the
-          // confirm/PIN UI must appear on its own instead of waiting for the user
-          // to already have the control center open on the bluetooth tab.
-          if (m_panelManager.isOpenPanel("control-center") && m_panelManager.isActivePanelContext("bluetooth")) {
+        m_externalIpService.setNetworkService(m_networkService.get());
+        m_externalIpService.setChangeCallback([this, shouldRefreshControlCenter] {
+          m_bar.refresh();
+          if (shouldRefreshControlCenter()) {
             m_panelManager.refresh();
-          } else {
-            m_panelManager.togglePanel("control-center", PanelOpenRequest{.context = "bluetooth"});
           }
         });
-      } catch (const std::exception& e) {
-        kLog.warn("bluetooth agent disabled: {}", e.what());
-        m_bluetoothAgent.reset();
+        m_externalIpService.onNetworkChanged();
       }
+      m_configService.addReloadCallback([this] { m_externalIpService.onConfigReload(); });
+    } else {
+      kLog.info("network service backend not implemented on this platform");
     }
-    m_configService.addReloadCallback([this] {
-      if (m_bluetoothService != nullptr) {
+
+    if constexpr (BluetoothService::kSupported) {
+      try {
+        m_bluetoothService = std::make_unique<BluetoothService>(*m_systemBus, m_upowerService.get());
         m_bluetoothService->setConnectWhenEnabled(m_configService.config().bluetooth.connectWhenEnabled);
         m_bluetoothService->setConnectionNotifications(m_configService.config().bluetooth.connectionNotifications);
+        auto refreshBluetoothUi = [this, shouldRefreshControlCenter] {
+          m_bar.refresh();
+          if (shouldRefreshControlCenter()) {
+            m_panelManager.refresh();
+          }
+        };
+        m_bluetoothService->setStateCallback(
+            [this, refreshBluetoothUi](const BluetoothState& state, BluetoothStateChangeOrigin origin) {
+              onBluetoothStateChangedForEvents(state, origin);
+              refreshBluetoothUi();
+            }
+        );
+        m_bluetoothService->setDevicesCallback(
+            [refreshBluetoothUi](const std::vector<BluetoothDeviceInfo>& /*devices*/) { refreshBluetoothUi(); }
+        );
+        if (m_bluetoothService->hasStateSnapshot()) {
+          m_prevBluetoothPoweredForEvents = m_bluetoothService->state().powered;
+        }
+        kLog.info("bluetooth service active");
+      } catch (const std::exception& e) {
+        kLog.warn("bluetooth service disabled: {}", e.what());
+        m_bluetoothService.reset();
       }
-    });
 
-    try {
-      m_modemManagerService = std::make_unique<ModemManagerService>(*m_systemBus);
-      m_modemManagerService->setChangeCallback([this, shouldRefreshControlCenter] {
-        m_bar.refresh();
-        if (shouldRefreshControlCenter()) {
-          m_panelManager.refresh();
+      if (m_bluetoothService != nullptr) {
+        try {
+          m_bluetoothAgent = std::make_unique<BluetoothAgent>(*m_systemBus);
+          m_bluetoothAgent->setRequestCallback([this](const BluetoothPairingRequest& /*request*/) {
+            // BlueZ cancels unanswered Agent1 requests after a few seconds, so the
+            // confirm/PIN UI must appear on its own instead of waiting for the user
+            // to already have the control center open on the bluetooth tab.
+            if (m_panelManager.isOpenPanel("control-center") && m_panelManager.isActivePanelContext("bluetooth")) {
+              m_panelManager.refresh();
+            } else {
+              m_panelManager.togglePanel("control-center", PanelOpenRequest{.context = "bluetooth"});
+            }
+          });
+        } catch (const std::exception& e) {
+          kLog.warn("bluetooth agent disabled: {}", e.what());
+          m_bluetoothAgent.reset();
+        }
+      }
+      m_configService.addReloadCallback([this] {
+        if (m_bluetoothService != nullptr) {
+          m_bluetoothService->setConnectWhenEnabled(m_configService.config().bluetooth.connectWhenEnabled);
+          m_bluetoothService->setConnectionNotifications(m_configService.config().bluetooth.connectionNotifications);
         }
       });
-      kLog.info("modem manager service active");
-    } catch (const std::exception& e) {
-      kLog.warn("modem manager service disabled: {}", e.what());
-      m_modemManagerService.reset();
+    } else {
+      kLog.info("bluetooth service backend not implemented on this platform");
+    }
+
+    if constexpr (ModemManagerService::kSupported) {
+      try {
+        m_modemManagerService = std::make_unique<ModemManagerService>(*m_systemBus);
+        m_modemManagerService->setChangeCallback([this, shouldRefreshControlCenter] {
+          m_bar.refresh();
+          if (shouldRefreshControlCenter()) {
+            m_panelManager.refresh();
+          }
+        });
+        kLog.info("modem manager service active");
+      } catch (const std::exception& e) {
+        kLog.warn("modem manager service disabled: {}", e.what());
+        m_modemManagerService.reset();
+      }
+    } else {
+      kLog.info("modem manager service backend not implemented on this platform");
     }
 
     m_configService.addReloadCallback([this] { syncPolkitAgent(); });
+  }
+
+  if constexpr (AccountsService::kSupported && std::default_initializable<AccountsService>) {
+    try {
+      m_accountsService = noctalia::platform::makeDefaultIfSupported<AccountsService>();
+      m_accountsService->setChangeCallback([this] {
+        m_panelManager.refresh();
+        m_settingsWindow.onExternalOptionsChanged();
+      });
+      kLog.info("accounts service active for uid {}", m_accountsService->sessionUid());
+    } catch (const std::exception& e) {
+      kLog.info("accounts service disabled: {}", e.what());
+      m_accountsService.reset();
+    }
   }
 }
 

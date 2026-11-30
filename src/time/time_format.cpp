@@ -1,6 +1,7 @@
 #include "time/time_format.h"
 
 #include "i18n/i18n.h"
+#include "time/timezone.h"
 
 #include <algorithm>
 #include <chrono>
@@ -329,16 +330,7 @@ std::string formatLocalTime(const char* fmt) {
   }
 }
 
-bool isValidTimezone(std::string_view tzName) {
-  if (tzName.empty()) {
-    return true;
-  }
-  try {
-    return std::chrono::locate_zone(tzName) != nullptr;
-  } catch (...) {
-    return false;
-  }
-}
+bool isValidTimezone(std::string_view tzName) { return noctalia::tz::isValidZone(tzName); }
 
 std::string formatTimezoneUnixTime(std::int64_t unixSeconds, std::string_view fmt, std::string_view tzName) {
   if (tzName.empty()) {
@@ -346,14 +338,10 @@ std::string formatTimezoneUnixTime(std::int64_t unixSeconds, std::string_view fm
   }
 
   using namespace std::chrono;
-  const time_zone* tz = nullptr;
-  try {
-    tz = locate_zone(tzName);
-  } catch (...) {
-    return formatLocalUnixTime(unixSeconds, fmt);
-  }
-
-  if (tz == nullptr) {
+  const auto tp = sys_seconds{seconds{unixSeconds}};
+  const auto localOpt = noctalia::tz::toLocal(tp, tzName);
+  auto infoOpt = noctalia::tz::zoneInfo(tp, tzName);
+  if (!localOpt.has_value() || !infoOpt.has_value()) {
     return formatLocalUnixTime(unixSeconds, fmt);
   }
 
@@ -361,9 +349,8 @@ std::string formatTimezoneUnixTime(std::int64_t unixSeconds, std::string_view fm
   if (isBlankClockFormat(normalizedFmt)) {
     return {};
   }
-  const auto tp = sys_seconds{seconds{unixSeconds}};
-  const auto local = tz->to_local(tp);
-  const auto zoneInfo = tz->get_info(tp);
+  const auto local = *localOpt;
+  auto zoneInfo = std::move(*infoOpt);
 
   std::tm tm{};
   const auto localDays = floor<days>(local);
@@ -377,9 +364,9 @@ std::string formatTimezoneUnixTime(std::int64_t unixSeconds, std::string_view fm
   tm.tm_sec = static_cast<int>(time.seconds().count());
   tm.tm_wday = static_cast<int>(weekday(localDays).c_encoding());
   tm.tm_yday = static_cast<int>((localDays - local_days{ymd.year() / January / 1}).count());
-  tm.tm_isdst = zoneInfo.save != minutes::zero();
+  tm.tm_isdst = zoneInfo.isDst ? 1 : 0;
   tm.tm_gmtoff = static_cast<long>(zoneInfo.offset.count());
-  tm.tm_zone = zoneInfo.abbrev.c_str();
+  tm.tm_zone = zoneInfo.abbrev.data();
 
   if (auto compat = formatStrftimeCompat(normalizedFmt, tm, unixSeconds)) {
     return *compat;

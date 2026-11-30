@@ -24,14 +24,19 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#ifdef __FreeBSD__
+#include <sys/mount.h>
+#include <sys/param.h>
+#else
 #include <linux/magic.h>
+#include <sys/vfs.h>
+#endif
 #include <memory>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
-#include <sys/vfs.h>
 #include <system_error>
 #include <toml++/toml.hpp>
 #include <unistd.h>
@@ -122,9 +127,16 @@ namespace {
     }
 
     struct statfs filesystemState{};
+#ifdef __FreeBSD__
+    if (::statfs(executable.c_str(), &filesystemState) != 0
+        || std::string_view(filesystemState.f_fstypename) == "fusefs") {
+      return false;
+    }
+#else
     if (::statfs(executable.c_str(), &filesystemState) != 0 || filesystemState.f_type == FUSE_SUPER_MAGIC) {
       return false;
     }
+#endif
 
     for (auto directory = executable.parent_path(); !directory.empty(); directory = directory.parent_path()) {
       struct stat directoryState{};

@@ -2,6 +2,7 @@
 #include "calendar/ical_parser.h"
 #include "render/core/color.h"
 #include "tests/test_check.h"
+#include "time/timezone.h"
 
 #include <algorithm>
 #include <chrono>
@@ -32,22 +33,20 @@ namespace {
   // computed from it rather than hardcoded to a single zone.
   system_clock::time_point localMidnight(int y, int mo, int d) {
     const local_days ld{year{y} / month{static_cast<unsigned>(mo)} / day{static_cast<unsigned>(d)}};
-    try {
-      return time_point_cast<system_clock::duration>(time_point_cast<seconds>(current_zone()->to_sys(ld)));
-    } catch (...) {
-      return sys_days{year{y} / month{static_cast<unsigned>(mo)} / day{static_cast<unsigned>(d)}};
+    if (const auto sys = noctalia::tz::toSystem(ld)) {
+      return *sys;
     }
+    return sys_days{year{y} / month{static_cast<unsigned>(mo)} / day{static_cast<unsigned>(d)}};
   }
 
   system_clock::time_point localTime(int y, int mo, int d, int h, int mi = 0) {
     const local_seconds lt =
         local_days{year{y} / month{static_cast<unsigned>(mo)} / day{static_cast<unsigned>(d)}} + hours{h} + minutes{mi};
-    try {
-      return time_point_cast<system_clock::duration>(time_point_cast<seconds>(current_zone()->to_sys(lt)));
-    } catch (...) {
-      const sys_days civilDay{year{y} / month{static_cast<unsigned>(mo)} / day{static_cast<unsigned>(d)}};
-      return civilDay + hours{h} + minutes{mi};
+    if (const auto sys = noctalia::tz::toSystem(lt)) {
+      return *sys;
     }
+    const sys_days civilDay{year{y} / month{static_cast<unsigned>(mo)} / day{static_cast<unsigned>(d)}};
+    return civilDay + hours{h} + minutes{mi};
   }
 
   // True when the parsed occurrences' start instants exactly match `expected` (order-independent).

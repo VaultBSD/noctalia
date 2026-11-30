@@ -1,5 +1,7 @@
 #include "system/rfkill_helper.h"
 
+#ifdef __linux__
+
 #include "core/log.h"
 
 #include <algorithm>
@@ -253,3 +255,17 @@ RfkillSwitchResult setRfkillSoftBlockedForNetInterface(std::string_view ifname, 
 
 // A radio is blocked when any of its switches blocks it.
 bool isRfkillSoftBlocked(RfkillDeviceType type) { return std::ranges::any_of(findEntries(type), &RfkillEntry::soft); }
+
+#else
+
+RfkillSwitchResult setRfkillSoftBlocked(RfkillDeviceType, bool) {
+  return {.success = false, .hardBlocked = false, .detail = "rfkill is not supported on this platform"};
+}
+
+RfkillSwitchResult setRfkillSoftBlockedForNetInterface(std::string_view, bool) {
+  return {.success = false, .hardBlocked = false, .detail = "rfkill is not supported on this platform"};
+}
+
+bool isRfkillSoftBlocked(RfkillDeviceType) { return false; }
+
+#endif

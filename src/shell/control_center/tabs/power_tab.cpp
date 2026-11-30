@@ -125,6 +125,7 @@ std::unique_ptr<Flex> PowerTab::create() {
   });
 
   auto scroll = ui::scrollView({
+      .out = &m_scroll,
       .contentScale = scale,
       .scrollbarVisible = true,
       .flexGrow = 1.0F,
@@ -146,6 +147,20 @@ std::unique_ptr<Flex> PowerTab::create() {
   buildPeripheralsCard(*content, scale);
 
   m_root->addChild(std::move(scroll));
+
+  auto emptyState = ui::column(
+      {.out = &m_emptyState,
+       .align = FlexAlign::Center,
+       .justify = FlexJustify::Center,
+       .flexGrow = 1.0F,
+       .visible = false},
+      ui::label({
+          .text = i18n::tr("control-center.power.empty"),
+          .fontSize = Style::fontSizeBody * scale,
+          .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+      })
+  );
+  m_root->addChild(std::move(emptyState));
 
   return tab;
 }
@@ -397,6 +412,8 @@ void PowerTab::buildPeripheralsCard(Flex& root, float scale) {
 
 void PowerTab::onClose() {
   m_root = nullptr;
+  m_scroll = nullptr;
+  m_emptyState = nullptr;
   m_statusCard = nullptr;
   m_statusGlyph = nullptr;
   m_percentLabel = nullptr;
@@ -429,6 +446,7 @@ void PowerTab::doLayout(Renderer& renderer, float contentWidth, float bodyHeight
   }
   rebuildPeripherals();
   rebuildChargeLimits();
+  updateEmptyState();
   m_root->setSize(contentWidth, bodyHeight);
   m_root->layout(renderer);
 }
@@ -439,6 +457,21 @@ void PowerTab::doUpdate(Renderer& /*renderer*/) {
   syncPowerProfiles();
   syncBatteryHealth();
   rebuildPeripherals();
+  updateEmptyState();
+}
+
+void PowerTab::updateEmptyState() {
+  const bool anyCardVisible = (m_statusCard != nullptr && m_statusCard->visible())
+      || (m_profilesCard != nullptr && m_profilesCard->visible())
+      || (m_chargingCard != nullptr && m_chargingCard->visible())
+      || (m_healthCard != nullptr && m_healthCard->visible())
+      || (m_peripheralsCard != nullptr && m_peripheralsCard->visible());
+  if (m_scroll != nullptr) {
+    m_scroll->setVisible(anyCardVisible);
+  }
+  if (m_emptyState != nullptr) {
+    m_emptyState->setVisible(!anyCardVisible);
+  }
 }
 
 void PowerTab::rebuildChargeLimits() {

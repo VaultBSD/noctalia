@@ -1,6 +1,7 @@
 #include "i18n/i18n_service.h"
 #include "tests/test_check.h"
 #include "time/time_format.h"
+#include "time/timezone.h"
 
 #include <chrono>
 #include <cstdint>
@@ -11,12 +12,13 @@
 
 namespace {
 
-  std::string expectedZoneLabel(const std::chrono::sys_seconds& now, const std::chrono::time_zone& zone) {
-    const auto info = zone.get_info(now);
-    const auto totalMinutes = std::chrono::duration_cast<std::chrono::minutes>(info.offset).count();
+  std::string expectedZoneLabel(const std::chrono::sys_seconds& now, std::string_view tzName) {
+    const auto info = noctalia::tz::zoneInfo(now, tzName);
+    TEST_CHECK(info.has_value());
+    const auto totalMinutes = std::chrono::duration_cast<std::chrono::minutes>(info->offset).count();
     const auto hours = totalMinutes / 60;
     const auto minutes = std::abs(totalMinutes % 60);
-    return std::format("{:+03}{:02}|{}", hours, minutes, info.abbrev);
+    return std::format("{:+03}{:02}|{}", hours, minutes, info->abbrev);
   }
 
   std::string utcDayOfYear(const std::chrono::sys_seconds& now) {
@@ -45,10 +47,10 @@ int main() {
   TEST_CHECK(isValidTimezone("UTC"));
   TEST_CHECK(!isValidTimezone("Europe/Berln"));
   const auto beforeTimezoneFormat = floor<seconds>(system_clock::now());
-  const auto* kiritimati = locate_zone("Pacific/Kiritimati");
-  TEST_CHECK(formatTimezoneTime("%z|%Z", kiritimati->name()) == expectedZoneLabel(beforeTimezoneFormat, *kiritimati));
+  constexpr std::string_view kKiritimati = "Pacific/Kiritimati";
+  TEST_CHECK(formatTimezoneTime("%z|%Z", kKiritimati) == expectedZoneLabel(beforeTimezoneFormat, kKiritimati));
   // The zone abbreviation renders the same in a chrono field as in a bare spec.
-  TEST_CHECK(formatTimezoneTime("{:%Z}", kiritimati->name()) == formatTimezoneTime("%Z", kiritimati->name()));
+  TEST_CHECK(formatTimezoneTime("{:%Z}", kKiritimati) == formatTimezoneTime("%Z", kKiritimati));
   const std::string formattedUtcDay = formatTimezoneTime("%j", "UTC");
   const auto afterTimezoneFormat = floor<seconds>(system_clock::now());
   TEST_CHECK(

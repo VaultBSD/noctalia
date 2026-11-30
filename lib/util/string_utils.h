@@ -3,13 +3,21 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <expected>
 #include <format>
+#if defined(_LIBCPP_VERSION) && _LIBCPP_VERSION < 200000
+#include <locale.h>
+#ifdef __FreeBSD__
+#include <xlocale.h>
+#endif
+#endif
 #include <optional>
 #include <string>
 #include <string_view>
@@ -59,6 +67,47 @@ namespace StringUtils {
     return out;
   }
 
+  template <typename T> inline std::from_chars_result fromCharsFloat(const char* begin, const char* end, T& value) {
+    static_assert(std::is_floating_point_v<T>);
+#if !defined(_LIBCPP_VERSION) || _LIBCPP_VERSION >= 200000
+    return std::from_chars(begin, end, value, std::chars_format::general);
+#else
+    if (begin == nullptr || end == nullptr || begin >= end) {
+      return {begin, std::errc::invalid_argument};
+    }
+    if (std::isspace(static_cast<unsigned char>(*begin)) != 0 || *begin == '+') {
+      return {begin, std::errc::invalid_argument};
+    }
+    const char* cur = *begin == '-' ? begin + 1 : begin;
+    if (cur + 1 < end && cur[0] == '0' && (cur[1] == 'x' || cur[1] == 'X')) {
+      value = *begin == '-' ? -T{0} : T{0};
+      return {cur + 1, std::errc{}};
+    }
+
+    static const locale_t cLocale = ::newlocale(LC_NUMERIC_MASK, "C", nullptr);
+    const std::string buf(begin, end);
+    errno = 0;
+    char* endPtr = nullptr;
+    T parsed{};
+    if constexpr (std::is_same_v<T, float>) {
+      parsed = ::strtof_l(buf.c_str(), &endPtr, cLocale);
+    } else if constexpr (std::is_same_v<T, double>) {
+      parsed = ::strtod_l(buf.c_str(), &endPtr, cLocale);
+    } else {
+      parsed = ::strtold_l(buf.c_str(), &endPtr, cLocale);
+    }
+    if (endPtr == buf.c_str()) {
+      return {begin, std::errc::invalid_argument};
+    }
+    const std::ptrdiff_t consumed = endPtr - buf.c_str();
+    if (errno == ERANGE) {
+      return {begin + consumed, std::errc::result_out_of_range};
+    }
+    value = parsed;
+    return {begin + consumed, std::errc{}};
+#endif
+  }
+
   template <typename T> inline std::optional<T> parseDotDecimal(std::string_view text) {
     static_assert(std::is_floating_point_v<T>);
 
@@ -70,7 +119,7 @@ namespace StringUtils {
     T value{};
     const char* begin = trimmed.data();
     const char* end = begin + trimmed.size();
-    const auto [ptr, ec] = std::from_chars(begin, end, value, std::chars_format::general);
+    const auto [ptr, ec] = fromCharsFloat(begin, end, value);
     if (ec != std::errc{} || ptr != end || !std::isfinite(value)) {
       return std::nullopt;
     }

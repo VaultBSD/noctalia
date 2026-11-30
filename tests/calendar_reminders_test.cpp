@@ -1,5 +1,6 @@
 #include "calendar/calendar_reminders.h"
 #include "tests/test_check.h"
+#include "time/timezone.h"
 
 #include <algorithm>
 #include <chrono>
@@ -377,9 +378,8 @@ int main() {
     const auto now = system_clock::now();
     auto config = defaultConfig();
     config.allDayDigestTime = "00:00";
-    const auto tomorrow = time_point_cast<system_clock::duration>(
-        current_zone()->to_sys(floor<days>(current_zone()->to_local(now)) + days{1}, choose::earliest)
-    );
+    const auto today = floor<days>(*noctalia::tz::toLocal(now));
+    const auto tomorrow = *noctalia::tz::toSystem(today + days{1}, true);
     const auto shown = calendar::planReminders(snapshotOf({}), config, {}, calendar::localDateKey(now), now);
     TEST_CHECK(shown.nextWake == tomorrow);
     const auto empty = calendar::planReminders(snapshotOf({}), config, {}, std::nullopt, now);
@@ -446,10 +446,7 @@ int main() {
   // libstdc++'s current_zone() ignores TZ, so the case uses the host zone's own 2026 transition and
   // only checks the plain date boundaries on hosts without DST.
   {
-    const auto* zone = current_zone();
-    const auto midnight = [zone](local_days day) {
-      return time_point_cast<system_clock::duration>(zone->to_sys(day, choose::earliest));
-    };
+    const auto midnight = [](local_days day) { return *noctalia::tz::toSystem(day, true); };
     // The last day of an all-day event spanning [firstDay, firstDay + 2): prefer a day that is shorter
     // than 24 hours, since subtracting elapsed hours from the exclusive end lands on the wrong date.
     local_days lastDay{2026y / January / 2};

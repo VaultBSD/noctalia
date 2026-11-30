@@ -111,6 +111,7 @@ body:
         - NixOS
         - openSUSE-based
         - Void
+        - FreeBSD
         - Other
     validations:
       required: true

@@ -6,6 +6,7 @@
 #include "dbus/mpris/mpris_service.h"
 #include "dbus/network/inetwork_service.h"
 #include "dbus/network/network_display.h"
+#include "dbus/network/network_service_factory.h"
 #include "dbus/power/power_profiles_service.h"
 #include "i18n/i18n.h"
 #include "idle/idle_inhibitor.h"
@@ -498,11 +499,13 @@ namespace {
           .type = "wifi",
           .labelKey = "control-center.shortcuts.wifi",
           .icon = WifiShortcut::kIconOn,
+          .isAvailable = [](const Config&) { return NetworkServiceFactory::kSupported; },
       }),
       builtinShortcut<BluetoothShortcut, &ShortcutServices::bluetooth>({
           .type = "bluetooth",
           .labelKey = "control-center.shortcuts.bluetooth",
           .icon = BluetoothShortcut::kIconOn,
+          .isAvailable = [](const Config&) { return BluetoothService::kSupported; },
       }),
       builtinShortcut<NightlightShortcut, &ShortcutServices::nightLight, &ShortcutServices::platform>({
           .type = "nightlight",
@@ -538,6 +541,7 @@ namespace {
           .type = "power_profile",
           .labelKey = "control-center.shortcuts.power-profile",
           .icon = PowerProfileShortcut::kIconOff,
+          .isAvailable = [](const Config&) { return PowerProfilesService::kSupported; },
       }),
       builtinShortcut<MediaShortcut, &ShortcutServices::mpris>({
           .type = "media",

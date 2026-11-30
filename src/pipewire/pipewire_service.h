@@ -103,7 +103,7 @@ public:
 
   // Poll integration
   int fd() const noexcept;
-  int cameraFd() const noexcept { return m_cameraWatch.fd(); }
+  int cameraFd() const noexcept { return m_cameraWatch.has_value() ? m_cameraWatch->fd() : -1; }
   int pollTimeoutMs() const noexcept;
   void dispatch();
   void dispatchCamera();
@@ -325,7 +325,7 @@ private:
   };
   // Users seen by a scan but not yet held long enough to be reported.
   std::vector<PendingCameraApp> m_cameraPending;
-  V4l2CameraWatch m_cameraWatch;
+  std::optional<V4l2CameraWatch> m_cameraWatch;
   std::future<std::vector<std::string>> m_cameraScan;
   // Next scan start or completion check; empty while idle so the camera never wakes the loop.
   std::optional<std::chrono::steady_clock::time_point> m_cameraScanAt;

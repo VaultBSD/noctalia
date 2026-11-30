@@ -101,10 +101,34 @@ config_home="$work_dir/wezterm-clean"
 mkdir -p "$config_home/wezterm"
 config_file="$config_home/wezterm/wezterm.lua"
 printf 'local config = {}\nreturn config\n' >"$config_file"
+file_mtime_and_size() {
+  if stat -c '%Y %s' "$1" >/dev/null 2>&1; then
+    stat -c '%Y %s' "$1"
+  else
+    stat -f '%m %z' "$1"
+  fi
+}
+
+file_mtime() {
+  if stat -c '%Y' "$1" >/dev/null 2>&1; then
+    stat -c '%Y' "$1"
+  else
+    stat -f '%m' "$1"
+  fi
+}
+
+timestamp_2020_01_01() {
+  if date -d '2020-01-01 00:00' +%s >/dev/null 2>&1; then
+    date -d '2020-01-01 00:00' +%s
+  else
+    date -j -f '%Y-%m-%d %H:%M' '2020-01-01 00:00' +%s
+  fi
+}
+
 touch -t 202001010000 "$config_file"
-before=$(stat -c '%Y %s' "$config_file")
+before=$(file_mtime_and_size "$config_file")
 run_undo "wezterm/undo.sh" "$config_home"
-after=$(stat -c '%Y %s' "$config_file")
+after=$(file_mtime_and_size "$config_file")
 if [ "$before" != "$after" ]; then
   fail "wezterm/undo.sh touched wezterm.lua with nothing to undo"
 fi
@@ -119,6 +143,6 @@ run_undo "wezterm/undo.sh" "$config_home"
 if grep -q 'Noctalia' "$config_file"; then
   fail "wezterm/undo.sh left the Noctalia color scheme in wezterm.lua"
 fi
-if [ "$(stat -c '%Y' "$config_file")" = "$(date -d '2020-01-01 00:00' +%s)" ]; then
+if [ "$(file_mtime "$config_file")" = "$(timestamp_2020_01_01)" ]; then
   fail "wezterm/undo.sh did not bump wezterm.lua after removing the color scheme"
 fi

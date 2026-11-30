@@ -679,7 +679,7 @@ void SystemTab::updateGraphs(Renderer& renderer) {
       const auto& s = hist[i];
       usage[i] = static_cast<float>(std::clamp(s.cpuUsagePercent / 100.0, 0.0, 1.0));
 
-      if (s.cpuTempC.has_value()) {
+      if (s.cpuTempAvailable && s.cpuTempC.has_value()) {
         const double t = *s.cpuTempC;
         m_cpuTempMin = std::min(m_cpuTempMin, t);
         m_cpuTempMax = std::max(m_cpuTempMax, t);
@@ -828,7 +828,7 @@ void SystemTab::syncLabels() {
     m_cpuPctLabel->setText(std::format("{:.0F}%", stats.cpuUsagePercent));
   }
   if (m_cpuTempLabel != nullptr) {
-    if (stats.cpuTempC.has_value()) {
+    if (stats.cpuTempAvailable && stats.cpuTempC.has_value()) {
       m_cpuTempLabel->setText(std::format("{:.0F}°C", *stats.cpuTempC));
     } else {
       m_cpuTempLabel->setText("--");

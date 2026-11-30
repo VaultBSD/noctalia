@@ -8,8 +8,13 @@
 #include <cstdint>
 #include <fcntl.h>
 #include <filesystem>
+#include <format>
 #include <optional>
+#include <sstream>
 #include <string_view>
+#ifdef __FreeBSD__
+#include <sys/sysctl.h>
+#endif
 #include <system_error>
 #include <unistd.h>
 #include <utility>
@@ -42,6 +47,54 @@ namespace noctalia::system::cpu_freq {
     }
 
     int openReadOnly(const std::filesystem::path& path) { return ::open(path.c_str(), O_RDONLY | O_CLOEXEC); }
+
+#ifdef __FreeBSD__
+    CpuFreqs readFreeBsdFreqs() {
+      CpuFreqs freqs;
+      int ncpu = 0;
+      std::size_t ncpuSize = sizeof(ncpu);
+      if (::sysctlbyname("hw.ncpu", &ncpu, &ncpuSize, nullptr, 0) == 0 && ncpu > 0) {
+        double totalMhz = 0.0;
+        std::size_t count = 0;
+        for (int i = 0; i < ncpu; ++i) {
+          const std::string name = std::format("dev.cpu.{}.freq", i);
+          int mhz = 0;
+          std::size_t mhzSize = sizeof(mhz);
+          if (::sysctlbyname(name.c_str(), &mhz, &mhzSize, nullptr, 0) == 0 && mhz > 0) {
+            totalMhz += static_cast<double>(mhz);
+            ++count;
+          }
+        }
+        if (count > 0) {
+          freqs.curMhz = totalMhz / static_cast<double>(count);
+        }
+      }
+
+      std::size_t levelsSize = 0;
+      if (::sysctlbyname("dev.cpu.0.freq_levels", nullptr, &levelsSize, nullptr, 0) == 0 && levelsSize > 0) {
+        std::string levels(levelsSize, '\0');
+        if (::sysctlbyname("dev.cpu.0.freq_levels", levels.data(), &levelsSize, nullptr, 0) == 0) {
+          std::istringstream iss{levels};
+          std::string token;
+          int bestMhz = 0;
+          while (iss >> token) {
+            const auto slash = token.find('/');
+            const std::string_view mhzView =
+                slash == std::string::npos ? std::string_view(token) : std::string_view(token).substr(0, slash);
+            int mhz = 0;
+            const auto [ptr, ec] = std::from_chars(mhzView.data(), mhzView.data() + mhzView.size(), mhz);
+            if (ec == std::errc{} && ptr == mhzView.data() + mhzView.size()) {
+              bestMhz = std::max(bestMhz, mhz);
+            }
+          }
+          if (bestMhz > 0) {
+            freqs.maxMhz = static_cast<double>(bestMhz);
+          }
+        }
+      }
+      return freqs;
+    }
+#endif
 
   } // namespace
 
@@ -82,6 +135,11 @@ namespace noctalia::system::cpu_freq {
   }
 
   CpuFreqs Reader::read() {
+#ifdef __FreeBSD__
+    if (m_root == "/sys/devices/system/cpu") {
+      return readFreeBsdFreqs();
+    }
+#endif
     if (!m_scanned || m_readsSinceScan >= kRescanInterval) {
       scan();
     }

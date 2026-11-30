@@ -11,6 +11,7 @@ class Glyph;
 class Label;
 class ProgressBar;
 class Renderer;
+class ScrollView;
 class Segmented;
 class Toggle;
 class UPowerService;
@@ -63,11 +64,14 @@ private:
   void syncPowerProfiles();
   void syncBatteryHealth();
   void rebuildPeripherals();
+  void updateEmptyState();
 
   UPowerService* m_upower = nullptr;
   PowerProfilesService* m_powerProfiles = nullptr;
 
   Flex* m_root = nullptr;
+  ScrollView* m_scroll = nullptr;
+  Flex* m_emptyState = nullptr;
 
   // Battery status
   Flex* m_statusCard = nullptr;

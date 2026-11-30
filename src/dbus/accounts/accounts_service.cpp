@@ -45,7 +45,7 @@ namespace {
 
 } // namespace
 
-AccountsService::AccountsService(SystemBus& bus) : m_bus(bus) {
+FreedesktopAccountsImpl::FreedesktopAccountsImpl(SystemBus& bus) : m_bus(bus) {
   m_sessionUid = ::getuid();
   if (m_sessionUid == static_cast<uid_t>(-1)) {
     throw sdbus::Error(
@@ -94,9 +94,9 @@ AccountsService::AccountsService(SystemBus& bus) : m_bus(bus) {
   kLog.info("session user avatar path: {}", m_iconFile.empty() ? "<unset>" : m_iconFile);
 }
 
-void AccountsService::setChangeCallback(ChangeCallback callback) { m_changeCallback = std::move(callback); }
+void FreedesktopAccountsImpl::setChangeCallback(ChangeCallback callback) { m_changeCallback = std::move(callback); }
 
-bool AccountsService::setIconFile(std::string_view filename) {
+bool FreedesktopAccountsImpl::setIconFile(std::string_view filename) {
   if (filename.empty()) {
     kLog.warn("SetIconFile rejected: filename is empty");
     return false;
@@ -120,7 +120,7 @@ bool AccountsService::setIconFile(std::string_view filename) {
   }
 }
 
-void AccountsService::readIconFile() {
+void FreedesktopAccountsImpl::readIconFile() {
   if (m_userProxy == nullptr) {
     return;
   }
@@ -128,7 +128,7 @@ void AccountsService::readIconFile() {
   emitChangedIfNeeded(iconFile);
 }
 
-void AccountsService::emitChangedIfNeeded(std::string_view nextIconFile) {
+void FreedesktopAccountsImpl::emitChangedIfNeeded(std::string_view nextIconFile) {
   const std::string next(nextIconFile);
   if (next == m_iconFile) {
     return;

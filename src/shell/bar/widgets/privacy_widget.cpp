@@ -8,11 +8,11 @@
 #include "ui/builders.h"
 #include "ui/controls/glyph.h"
 #include "ui/style.h"
+#include "util/string_utils.h"
 
 #include <algorithm>
 #include <cmath>
 #include <memory>
-#include <ranges>
 #include <string_view>
 #include <utility>
 
@@ -31,10 +31,7 @@ namespace {
     values.erase(duplicates.begin(), duplicates.end());
   }
 
-  std::string joinApps(const std::vector<std::string>& apps) {
-    auto joined = apps | std::views::join_with(std::string_view{", "});
-    return {joined.begin(), joined.end()};
-  }
+  std::string joinApps(const std::vector<std::string>& apps) { return StringUtils::join(apps, ", "); }
 
 } // namespace
 

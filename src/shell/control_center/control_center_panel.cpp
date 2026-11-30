@@ -4,7 +4,9 @@
 #include "config/config_service.h"
 #include "core/deferred_call.h"
 #include "core/input/keybind_matcher.h"
+#include "dbus/bluetooth/bluetooth_service.h"
 #include "dbus/mpris/mpris_service.h"
+#include "dbus/network/network_service_factory.h"
 #include "i18n/i18n.h"
 #include "notification/notification_manager.h"
 #include "render/core/renderer.h"
@@ -47,6 +49,8 @@ namespace {
 
 ControlCenterPanel::ControlCenterPanel(const ControlCenterServices& services) {
   m_hasPowerServices = services.upower != nullptr || services.powerProfiles != nullptr;
+  m_hasNetworkServices = services.network != nullptr || services.modem != nullptr;
+  m_hasBluetoothService = services.bluetooth != nullptr;
   WaylandConnection* wayland = services.platform != nullptr ? &services.platform->wayland() : nullptr;
   m_config = services.config;
   m_mpris = services.mpris;
@@ -500,15 +504,24 @@ bool ControlCenterPanel::deferExternalRefresh() const {
 bool ControlCenterPanel::deferPointerRelayout() const { return deferExternalRefresh(); }
 
 bool ControlCenterPanel::isTabFeatureAvailable(TabId tab) const {
-  if (m_config == nullptr) {
-    switch (tab) {
-    case TabId::ScreenTime:
-      return false;
-    case TabId::Power:
-      return m_hasPowerServices;
-    default:
-      return true;
+  switch (tab) {
+  case TabId::Network:
+    if constexpr (!NetworkServiceFactory::kSupported) {
+      return m_hasNetworkServices;
     }
+    break;
+  case TabId::Bluetooth:
+    if constexpr (!BluetoothService::kSupported) {
+      return m_hasBluetoothService;
+    }
+    break;
+  case TabId::Power:
+    return m_hasPowerServices;
+  default:
+    break;
+  }
+  if (m_config == nullptr) {
+    return tab != TabId::ScreenTime;
   }
   const auto& cfg = m_config->config();
   switch (tab) {
@@ -518,8 +531,6 @@ bool ControlCenterPanel::isTabFeatureAvailable(TabId tab) const {
     return cfg.shell.screenTimeEnabled;
   case TabId::System:
     return cfg.system.monitor.enabled;
-  case TabId::Power:
-    return m_hasPowerServices;
   default:
     return true;
   }

@@ -4,6 +4,7 @@
 #include "calendar/event_link.h"
 #include "core/log.h"
 #include "render/core/color.h"
+#include "time/timezone.h"
 
 #include <algorithm>
 #include <cctype>
@@ -73,11 +74,10 @@ namespace calendar {
         return {};
       }
 
-      try {
-        return toSystem(time_point_cast<seconds>(current_zone()->to_sys(local_days{ymd})));
-      } catch (...) {
-        return toSystem(sys_days{ymd});
+      if (const auto sys = noctalia::tz::toSystem(local_days{ymd})) {
+        return *sys;
       }
+      return toSystem(sys_days{ymd});
     }
 
     std::chrono::system_clock::time_point localDateTime(int y, int mo, int d, int h, int mi, int s) {
@@ -88,11 +88,10 @@ namespace calendar {
       }
 
       const local_seconds local = local_days{ymd} + hours{h} + minutes{mi} + seconds{s};
-      try {
-        return toSystem(time_point_cast<seconds>(current_zone()->to_sys(local)));
-      } catch (...) {
-        return toSystem(sys_days{ymd} + hours{h} + minutes{mi} + seconds{s});
+      if (const auto sys = noctalia::tz::toSystem(local)) {
+        return *sys;
       }
+      return toSystem(sys_days{ymd} + hours{h} + minutes{mi} + seconds{s});
     }
 
     std::chrono::system_clock::time_point localDateTime(const icaltimetype& t) {
@@ -149,11 +148,8 @@ namespace calendar {
     icaltimetype localICalTime(std::chrono::system_clock::time_point t) {
       using namespace std::chrono;
       sys_seconds wallTime = floor<seconds>(t);
-      try {
-        const local_seconds local = floor<seconds>(current_zone()->to_local(t));
-        wallTime = sys_seconds{local.time_since_epoch()};
-      } catch (...) {
-        // Keep UTC wall fields when the system timezone database is unavailable.
+      if (const auto local = noctalia::tz::toLocal(t)) {
+        wallTime = sys_seconds{local->time_since_epoch()};
       }
 
       const sys_days day = floor<days>(wallTime);

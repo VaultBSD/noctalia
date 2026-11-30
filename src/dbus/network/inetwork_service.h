@@ -57,5 +57,7 @@ public:
   virtual void disconnect() = 0;
   virtual void forgetSsid(const std::string& ssid) = 0;
   virtual bool hasSavedConnection(const std::string& ssid) const = 0;
+  virtual int watchFd() const noexcept { return -1; }
+  virtual void dispatchWatch() {}
   void registerIpc(IpcService& ipc, const WirelessFeedbackCallback& wirelessFeedback = {});
 };

@@ -3,6 +3,7 @@
 #include "compositors/compositor_detect.h"
 #include "compositors/compositor_platform.h"
 #include "core/log.h"
+#include "core/platform_backends.h"
 #include "i18n/i18n.h"
 #include "notification/notifications.h"
 #include "shell/lockscreen/lock_screen.h"
@@ -70,6 +71,10 @@ namespace {
 
   const std::vector<std::vector<std::string>>& suspendCommandVariants() {
     static const std::vector<std::vector<std::string>> variants = {
+#ifdef __FreeBSD__
+        {"acpiconf", "-s", "3"}, {"zzz"}, {"pkexec", "acpiconf", "-s", "3"}, {"sudo", "-n", "acpiconf", "-s", "3"},
+        {"sudo", "-n", "zzz"},
+#else
         {"systemctl", "suspend"},
         {"loginctl", "suspend"},
         {"pm-suspend"},
@@ -81,14 +86,23 @@ namespace {
         {"sudo", "-n", "pm-suspend"},
         {"sudo", "-n", "zzz"},
         {"sudo", "-n", "sh", "-c", "echo mem > /sys/power/state"},
+#endif
     };
     return variants;
   }
 
   const std::vector<std::vector<std::string>>& rebootCommandVariants() {
     static const std::vector<std::vector<std::string>> variants = {
+#ifdef __FreeBSD__
+        {"shutdown", "-r", "now"},
+        {"reboot"},
+        {"/sbin/reboot"},
+        {"pkexec", "shutdown", "-r", "now"},
+        {"sudo", "-n", "shutdown", "-r", "now"},
+#else
         {"systemctl", "reboot"}, {"loginctl", "reboot"}, {"reboot"},         {"/sbin/reboot"},
         {"/usr/sbin/reboot"},    {"pkexec", "reboot"},   {"run0", "reboot"}, {"sudo", "-n", "reboot"},
+#endif
     };
     return variants;
   }
@@ -102,8 +116,16 @@ namespace {
 
   const std::vector<std::vector<std::string>>& shutdownCommandVariants() {
     static const std::vector<std::vector<std::string>> variants = {
+#ifdef __FreeBSD__
+        {"shutdown", "-p", "now"},
+        {"poweroff"},
+        {"/sbin/poweroff"},
+        {"pkexec", "shutdown", "-p", "now"},
+        {"sudo", "-n", "shutdown", "-p", "now"},
+#else
         {"systemctl", "poweroff"}, {"loginctl", "poweroff"}, {"poweroff"},         {"/sbin/poweroff"},
         {"/usr/sbin/poweroff"},    {"pkexec", "poweroff"},   {"run0", "poweroff"}, {"sudo", "-n", "poweroff"},
+#endif
     };
     return variants;
   }
@@ -194,6 +216,9 @@ namespace {
 
   // `systemctl reboot --firmware-setup` needs systemd and a UEFI boot.
   bool rebootUefiSupported() {
+    if constexpr (!noctalia::platform::kHasLogind) {
+      return false;
+    }
     std::error_code ec;
     return std::filesystem::is_directory("/sys/firmware/efi", ec) && process::commandExists("systemctl");
   }
