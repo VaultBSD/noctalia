@@ -675,9 +675,8 @@ namespace freebsd_network {
       // IEEE 802.11 RSN IE (48): version(2) + group_cipher(4) + pairwise_cnt(2) + pairwise(4*m) + akm_cnt(2) + akms
       if (elemId == 48U && payload.size() >= 8) {
         foundWpaOrRsn = true;
-        const auto pairwiseCount = static_cast<std::uint16_t>(
-            static_cast<unsigned>(payload[6]) | (static_cast<unsigned>(payload[7]) << 8U)
-        );
+        const auto pairwiseCount =
+            static_cast<std::uint16_t>(static_cast<unsigned>(payload[6]) | (static_cast<unsigned>(payload[7]) << 8U));
         const std::size_t akmCountOff = 8U + static_cast<std::size_t>(pairwiseCount) * 4U;
         if (akmCountOff + 2U <= payload.size()) {
           const auto akmCount = static_cast<std::uint16_t>(
