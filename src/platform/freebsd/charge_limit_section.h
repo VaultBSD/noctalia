@@ -35,6 +35,7 @@ namespace noctalia::platform::freebsd {
     Label* m_errorLabel = nullptr;
     Timer m_saveTimer;
     std::optional<std::uint32_t> m_pendingPercent;
+    std::optional<std::uint32_t> m_savingTarget;
     bool m_syncingSlider = false;
   };
 

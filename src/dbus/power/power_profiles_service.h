@@ -10,18 +10,12 @@
 #include <concepts>
 #include <cstdint>
 #include <functional>
-#include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 class SystemBus;
 class IpcService;
-
-namespace sdbus {
-  class IProxy;
-}
 
 namespace noctalia::platform {
 

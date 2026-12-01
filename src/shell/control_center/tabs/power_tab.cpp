@@ -459,13 +459,16 @@ void PowerTab::doLayout(Renderer& renderer, float contentWidth, float bodyHeight
   m_root->layout(renderer);
 }
 
-void PowerTab::doUpdate(Renderer& /*renderer*/) {
+void PowerTab::doUpdate(Renderer& renderer) {
   syncBatteryStatus();
   rebuildChargeLimits();
   syncPowerProfiles();
   syncBatteryHealth();
   rebuildPeripherals();
   updateEmptyState();
+  if (m_root != nullptr && m_root->layoutDirty()) {
+    m_root->layout(renderer);
+  }
 }
 
 void PowerTab::updateEmptyState() {
@@ -483,7 +486,7 @@ void PowerTab::updateEmptyState() {
 }
 
 void PowerTab::rebuildChargeLimits() {
-  if (m_chargingCard == nullptr) {
+  if (m_chargingCard == nullptr || m_chargingList == nullptr) {
     return;
   }
 
@@ -595,9 +598,7 @@ void PowerTab::rebuildChargeLimits() {
     }
   }
 
-  if (m_chargingList != nullptr) {
-    m_chargingList->setVisible(!batteries.empty());
-  }
+  m_chargingList->setVisible(!batteries.empty());
   const bool showSlider = m_chargeLimitSection.sync(m_upower, m_powerProfiles);
   m_chargingCard->setVisible(!batteries.empty() || showSlider);
   for (std::size_t i = 0; i < batteries.size() && i < m_chargeLimitRows.size(); ++i) {
