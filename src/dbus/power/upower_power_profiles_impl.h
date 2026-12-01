@@ -35,7 +35,10 @@ public:
   const PowerProfilesState& state() const noexcept { return m_state; }
   const std::string& activeProfile() const noexcept { return m_state.activeProfile; }
   const std::vector<std::string>& profiles() const noexcept { return m_state.profiles; }
-  const PowerChargeLimitState& chargeLimit() const noexcept { return m_chargeLimit; }
+  const PowerChargeLimitState& chargeLimit() const noexcept {
+    static const PowerChargeLimitState kEmpty{};
+    return kEmpty;
+  }
 
   [[nodiscard]] bool setActiveProfile(std::string_view profile);
   /// Step through profiles in canonical power order, wrapping at the ends.
@@ -52,6 +55,7 @@ protected:
   void notifyStateChanged();
 
 private:
+  void refreshProfiles();
   [[nodiscard]] PowerProfilesChangeOrigin consumeActiveProfileChangeOrigin(std::string_view profile);
   void emitChangedIfNeeded(PowerProfilesState next, bool stateSnapshot);
 
@@ -59,7 +63,6 @@ private:
   std::unique_ptr<sdbus::IProxy> m_proxy;
   std::shared_ptr<int> m_lifetimeToken = std::make_shared<int>(0);
   PowerProfilesState m_state;
-  PowerChargeLimitState m_chargeLimit;
   std::optional<std::string> m_pendingLocalActiveProfile;
   ChangeCallback m_changeCallback;
   bool m_hasStateSnapshot = false;

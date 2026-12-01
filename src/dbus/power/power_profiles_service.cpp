@@ -167,11 +167,11 @@ UpowerPowerProfilesImpl::UpowerPowerProfilesImpl(SystemBus& bus) : m_bus(bus) {
         }
 
         if (relevant) {
-          refresh();
+          refreshProfiles();
         }
       });
 
-  refresh();
+  refreshProfiles();
 }
 
 UpowerPowerProfilesImpl::~UpowerPowerProfilesImpl() { m_lifetimeToken.reset(); }
@@ -184,7 +184,9 @@ void UpowerPowerProfilesImpl::notifyStateChanged() {
   }
 }
 
-void UpowerPowerProfilesImpl::refresh() {
+void UpowerPowerProfilesImpl::refresh() { refreshProfiles(); }
+
+void UpowerPowerProfilesImpl::refreshProfiles() {
   if (m_refreshInFlight) {
     m_refreshQueued = true;
     return;

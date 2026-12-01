@@ -134,8 +134,12 @@ namespace noctalia::platform::freebsd {
   }
 
   void ChargeLimitSection::onClose() {
+    if (m_pendingPercent.has_value() && !dragging()) {
+      commitPending();
+    }
     m_saveTimer.stop();
     m_pendingPercent.reset();
+    m_savingTarget.reset();
     m_section = nullptr;
     m_valueLabel = nullptr;
     m_slider = nullptr;
@@ -164,13 +168,19 @@ namespace noctalia::platform::freebsd {
     const std::uint32_t target = *m_pendingPercent;
     m_pendingPercent.reset();
     if (!shouldShow(cl.supported, onAc) || target == cl.endThreshold) {
+      m_savingTarget.reset();
       if (m_statusLabel != nullptr) {
         m_statusLabel->setVisible(cl.requestPending);
       }
       return;
     }
 
+    // Hold target across the synchronous requestPending callback so the thumb does not jump back while saving.
+    m_savingTarget = target;
     const bool dispatched = m_powerProfiles->setChargeEndThreshold(target);
+    if (!dispatched) {
+      m_savingTarget.reset();
+    }
     if (m_statusLabel != nullptr) {
       if (dispatched) {
         m_statusLabel->setText(i18n::tr("control-center.power.charging.limit-saving"));
@@ -203,19 +213,24 @@ namespace noctalia::platform::freebsd {
       m_section->setVisible(false);
       m_saveTimer.stop();
       m_pendingPercent.reset();
+      m_savingTarget.reset();
       return false;
     }
 
     const auto& cl = m_powerProfiles->chargeLimit();
+    if (!cl.requestPending) {
+      m_savingTarget.reset();
+    }
     m_section->setVisible(true);
     m_slider->setEnabled(!cl.requestPending);
 
     if (!m_slider->dragging()) {
       const auto minBound = static_cast<double>(cl.minEndThreshold);
       const auto maxBound = static_cast<double>(cl.maxEndThreshold);
-      const std::uint32_t displayPercent = m_pendingPercent.has_value()
-          ? std::clamp(*m_pendingPercent, cl.minEndThreshold, cl.maxEndThreshold)
-          : std::clamp(cl.endThreshold, cl.minEndThreshold, cl.maxEndThreshold);
+      const std::uint32_t rawDisplay = m_pendingPercent.has_value()
+          ? *m_pendingPercent
+          : (cl.requestPending && m_savingTarget.has_value() ? *m_savingTarget : cl.endThreshold);
+      const std::uint32_t displayPercent = std::clamp(rawDisplay, cl.minEndThreshold, cl.maxEndThreshold);
       m_syncingSlider = true;
       if (m_slider->minValue() != minBound || m_slider->maxValue() != maxBound) {
         m_slider->setRange(minBound, maxBound);
