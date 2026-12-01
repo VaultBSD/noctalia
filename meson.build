@@ -907,7 +907,7 @@ _noctalia_sources = files(
   'src/capture/annotation_raster.cpp',
   'src/capture/annotation_overlay.cpp',
   'src/shell/bar/widgets/screenshot_widget.cpp',
-  'src/system/rfkill_helper.cpp',
+  host_machine.system() == 'freebsd' ? 'src/platform/freebsd/freebsd_rfkill_stub.cpp' : 'src/system/rfkill_helper.cpp',
   'src/system/screen_time_service.cpp',
   'src/system/cpu_stat.cpp',
   'src/system/cpu_freq.cpp',

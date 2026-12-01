@@ -47,27 +47,56 @@ jobs:
             exit 0
           fi
 
+          MAIN_SHA=$(git rev-parse HEAD)
+          UPSTREAM_FULL_SHA=$(git rev-parse upstream/main)
           UPSTREAM_SHA=$(git rev-parse --short upstream/main)
-          COMMITS=$(git log --oneline HEAD..upstream/main)
+
+          # Skip recreating and force-pushing if sync/upstream-main already merges
+          # these exact main and upstream/main commits.
+          if git fetch --no-tags origin sync/upstream-main 2>/dev/null; then
+            EXISTING_P1=$(git rev-parse origin/sync/upstream-main^1 2>/dev/null || true)
+            EXISTING_P2=$(git rev-parse origin/sync/upstream-main^2 2>/dev/null || true)
+            if [ "$EXISTING_P1" = "$MAIN_SHA" ] && [ "$EXISTING_P2" = "$UPSTREAM_FULL_SHA" ]; then
+              echo "sync/upstream-main already reflects (${MAIN_SHA}, ${UPSTREAM_FULL_SHA}); skipping push."
+              echo "status=already-staged" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          COMMITS=$(git log --oneline -n 50 HEAD..upstream/main | sed 's/```/`` `/g')
+          if [ "$BEHIND" -gt 50 ]; then
+            COMMITS="${COMMITS}"$'\n'"... and $((BEHIND - 50)) more commit(s)"
+          fi
+
+          DELIM="EOF_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
           {
-            echo "commits<<EOF"
+            echo "commits<<${DELIM}"
             echo "$COMMITS"
-            echo "EOF"
+            echo "${DELIM}"
           } >> "$GITHUB_OUTPUT"
           echo "behind=$BEHIND" >> "$GITHUB_OUTPUT"
           echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
 
           git checkout -B sync/upstream-main main
           if git merge --no-ff upstream/main -m "Merge branch 'noctalia-dev:main' into main"; then
-            git push --force origin sync/upstream-main
-            echo "status=merged" >> "$GITHUB_OUTPUT"
+            if PUSH_ERR=$(git push --force origin sync/upstream-main 2>&1); then
+              echo "status=merged" >> "$GITHUB_OUTPUT"
+            else
+              echo "$PUSH_ERR" >&2
+              {
+                echo "push_error<<${DELIM}"
+                echo "$PUSH_ERR"
+                echo "${DELIM}"
+              } >> "$GITHUB_OUTPUT"
+              echo "status=push-failed" >> "$GITHUB_OUTPUT"
+            fi
           else
             CONFLICTS=$(git diff --name-only --diff-filter=U)
             git merge --abort || true
             {
-              echo "conflicts<<EOF"
+              echo "conflicts<<${DELIM}"
               echo "$CONFLICTS"
-              echo "EOF"
+              echo "${DELIM}"
             } >> "$GITHUB_OUTPUT"
             echo "status=conflict" >> "$GITHUB_OUTPUT"
           fi
@@ -86,11 +115,11 @@ jobs:
           Automated merge of **${BEHIND}** new commit(s) from \`noctalia-dev/noctalia:main\` (\`${UPSTREAM_SHA}\`) into \`main\`.
 
           ### Incoming Upstream Commits
-          \`\`\`
+          \`\`\`\`
           ${COMMITS}
-          \`\`\`
+          \`\`\`\`
 
-          > Note: If CI did not start automatically because this PR was opened with the default \`GITHUB_TOKEN\`, close and reopen the PR (or configure a \`SYNC_PAT\` repository secret).
+          > Note: If CI did not start automatically because this PR was opened with the default \`GITHUB_TOKEN\`, close and reopen the PR (or configure a \`SYNC_PAT\` repository secret with \`contents\`, \`pull-requests\`, and \`workflow\` permissions).
           EOF
           )
 
@@ -101,35 +130,43 @@ jobs:
             gh pr create --head sync/upstream-main --base main --title "$TITLE" --body "$BODY"
           fi
 
-          # Close any previously opened conflict issue now that upstream merges cleanly.
-          CONFLICT_ISSUE=$(gh issue list --state open --search "in:title \"Upstream sync conflict with noctalia-dev/noctalia\"" --json number --jq '.[0].number // ""')
-          if [ -n "$CONFLICT_ISSUE" ]; then
-            gh issue close "$CONFLICT_ISSUE" --comment "Resolved: clean merge PR opened for upstream \`${UPSTREAM_SHA}\`."
-          fi
+          # Close any previously opened sync blocker issues now that upstream merges cleanly.
+          for issue_title in \
+            "Upstream sync conflict with noctalia-dev/noctalia" \
+            "Upstream sync push blocked for noctalia-dev/noctalia"; do
+            for num in $(gh issue list --state open --limit 100 --json number,title --jq ".[] | select(.title == \"${issue_title}\") | .number"); do
+              gh issue close "$num" --comment "Resolved: clean merge PR opened for upstream \`${UPSTREAM_SHA}\`."
+            done
+          done
 
-      - name: Report merge conflict
-        if: steps.merge.outputs.status == 'conflict'
+      - name: Report merge conflict or workflow-permission push failure
+        if: steps.merge.outputs.status == 'conflict' || steps.merge.outputs.status == 'push-failed'
         env:
           GH_TOKEN: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
+          STATUS: ${{ steps.merge.outputs.status }}
           BEHIND: ${{ steps.merge.outputs.behind }}
           UPSTREAM_SHA: ${{ steps.merge.outputs.upstream_sha }}
           COMMITS: ${{ steps.merge.outputs.commits }}
           CONFLICTS: ${{ steps.merge.outputs.conflicts }}
+          PUSH_ERROR: ${{ steps.merge.outputs.push_error }}
         run: |
           set -euo pipefail
-          TITLE="Upstream sync conflict with noctalia-dev/noctalia"
-          BODY=$(cat <<EOF
+          if [ "$STATUS" = "conflict" ]; then
+            TITLE="Upstream sync conflict with noctalia-dev/noctalia"
+            CONFLICTS_INLINE=$(printf '%s' "$CONFLICTS" | tr '\n' ',' | sed 's/,$//; s/,/, /g')
+            echo "::warning::Upstream sync conflict detected in: ${CONFLICTS_INLINE}"
+            BODY=$(cat <<EOF
           Automated sync of **${BEHIND}** commit(s) from \`noctalia-dev/noctalia:main\` (\`${UPSTREAM_SHA}\`) encountered merge conflicts.
 
           ### Conflicting Files
-          \`\`\`
+          \`\`\`\`
           ${CONFLICTS}
-          \`\`\`
+          \`\`\`\`
 
           ### Incoming Upstream Commits
-          \`\`\`
+          \`\`\`\`
           ${COMMITS}
-          \`\`\`
+          \`\`\`\`
 
           ### Suggested Resolution
           \`\`\`sh
@@ -139,11 +176,37 @@ jobs:
           \`\`\`
           EOF
           )
+          else
+            TITLE="Upstream sync push blocked for noctalia-dev/noctalia"
+            echo "::warning::Upstream sync merged cleanly but git push was rejected (likely .github/workflows/* changes requiring SYNC_PAT with workflow scope)."
+            BODY=$(cat <<EOF
+          Automated sync of **${BEHIND}** commit(s) from \`noctalia-dev/noctalia:main\` (\`${UPSTREAM_SHA}\`) merged cleanly, but pushing \`sync/upstream-main\` was rejected (typically because upstream modified \`.github/workflows/*\` and the active token lacks \`workflow\` permission).
 
-          EXISTING_ISSUE=$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // ""')
+          ### Push Error
+          \`\`\`\`
+          ${PUSH_ERROR}
+          \`\`\`\`
+
+          ### Incoming Upstream Commits
+          \`\`\`\`
+          ${COMMITS}
+          \`\`\`\`
+
+          ### Suggested Resolution
+          Configure a \`SYNC_PAT\` repository secret with \`workflow\` permission, or merge locally:
+          \`\`\`sh
+          git fetch origin && git fetch upstream
+          git checkout main && git merge --ff-only origin/main
+          git merge --no-ff upstream/main -m "Merge branch 'noctalia-dev:main' into main"
+          git push origin main
+          \`\`\`
+          EOF
+          )
+          fi
+
+          EXISTING_ISSUE=$(gh issue list --state open --limit 100 --json number,title --jq "[.[] | select(.title == \"${TITLE}\")][0].number // \"\"")
           if [ -n "$EXISTING_ISSUE" ]; then
             gh issue edit "$EXISTING_ISSUE" --body "$BODY"
           else
             gh issue create --title "$TITLE" --body "$BODY"
           fi
-          echo "::warning::Upstream sync conflict detected in: ${CONFLICTS}"

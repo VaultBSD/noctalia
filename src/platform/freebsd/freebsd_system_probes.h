@@ -11,8 +11,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
-#include <utility>
 #include <vector>
 
 namespace noctalia::platform::freebsd {
@@ -22,6 +20,12 @@ namespace noctalia::platform::freebsd {
     std::uint64_t usedKb = 0;
     std::uint64_t swapTotalKb = 0;
     std::uint64_t swapUsedKb = 0;
+  };
+
+  struct NetIfaceSample {
+    std::string name;
+    std::uint64_t rxBytes = 0;
+    std::uint64_t txBytes = 0;
   };
 
   noctalia::system::cpu_freq::CpuFreqs readCpuFreqs();
@@ -35,12 +39,13 @@ namespace noctalia::platform::freebsd {
 
   std::string readCpuModel();
   std::string detectGpu();
+  std::optional<std::uint64_t> readPhysMemBytes();
   std::string detectMemoryTotal();
 
   bool isPhysicalInterface(std::string_view iface);
   std::uint64_t readZfsEvictableArcKb();
   std::optional<MemorySample> readMemoryKb();
-  std::optional<std::unordered_map<std::string, std::pair<std::uint64_t, std::uint64_t>>> readNetBytes();
+  std::optional<std::vector<NetIfaceSample>> readNetBytes();
   std::optional<std::array<double, 3>> readLoadAvg();
 
 } // namespace noctalia::platform::freebsd

@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/ucred.h>
+#include <unordered_map>
 #include <vm/vm_param.h>
 
 namespace noctalia::platform::freebsd {
@@ -257,9 +258,9 @@ namespace noctalia::platform::freebsd {
   std::string detectGpu() {
     std::vector<std::string> gpus;
     for (int i = 0; i < 8; ++i) {
-      std::string desc = readSysctlString(("dev.vgapci." + std::to_string(i) + ".%desc").c_str());
+      std::string desc = readSysctlString(std::format("dev.vgapci.{}.%desc", i).c_str());
       if (desc.empty()) {
-        desc = readSysctlString(("dev.virtio_gpu_drm." + std::to_string(i) + ".%desc").c_str());
+        desc = readSysctlString(std::format("dev.virtio_gpu_drm.{}.%desc", i).c_str());
       }
       if (!desc.empty() && !std::ranges::contains(gpus, desc)) {
         gpus.push_back(std::move(desc));
@@ -271,8 +272,15 @@ namespace noctalia::platform::freebsd {
     return i18n::tr("system.hardware.unknown-gpu");
   }
 
-  std::string detectMemoryTotal() {
+  std::optional<std::uint64_t> readPhysMemBytes() {
     if (const auto physmem = readSysctlU64("hw.physmem"); physmem.has_value() && *physmem > 0) {
+      return physmem;
+    }
+    return std::nullopt;
+  }
+
+  std::string detectMemoryTotal() {
+    if (const auto physmem = readPhysMemBytes(); physmem.has_value()) {
       return FormatUnits::formatBinaryBytesAsGib(*physmem);
     }
     return i18n::tr("system.hardware.unknown");
@@ -348,13 +356,13 @@ namespace noctalia::platform::freebsd {
     return data;
   }
 
-  std::optional<std::unordered_map<std::string, std::pair<std::uint64_t, std::uint64_t>>> readNetBytes() {
+  std::optional<std::vector<NetIfaceSample>> readNetBytes() {
     ifaddrs* ifap = nullptr;
     if (::getifaddrs(&ifap) != 0 || ifap == nullptr) {
       return std::nullopt;
     }
 
-    std::unordered_map<std::string, std::pair<std::uint64_t, std::uint64_t>> result;
+    std::vector<NetIfaceSample> result;
     for (ifaddrs* ifa = ifap; ifa != nullptr; ifa = ifa->ifa_next) {
       if (ifa->ifa_name == nullptr
           || ifa->ifa_addr == nullptr
@@ -369,7 +377,7 @@ namespace noctalia::platform::freebsd {
       if (rxBytes == 0 && txBytes == 0) {
         continue;
       }
-      result[ifa->ifa_name] = {rxBytes, txBytes};
+      result.push_back(NetIfaceSample{.name = ifa->ifa_name, .rxBytes = rxBytes, .txBytes = txBytes});
     }
     ::freeifaddrs(ifap);
     return result;
