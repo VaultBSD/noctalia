@@ -122,7 +122,7 @@ _noctalia_ui_sources = files(
   'core/input/key_chord.cpp',
   'core/input/keybind_matcher.cpp',
   'core/log.cpp',
-  'core/process/process_fds.cpp',
+  host_machine.system() == 'freebsd' ? 'core/process/process_fds_freebsd.cpp' : 'core/process/process_fds.cpp',
   'core/timer_manager.cpp',
   'core/ui_phase.cpp',
   'core/ui_strings.cpp',

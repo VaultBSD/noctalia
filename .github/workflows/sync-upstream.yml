@@ -1,0 +1,149 @@
+name: Sync Upstream
+
+on:
+  schedule:
+    # Daily at 06:00 UTC so upstream merges stay small and conflicts surface early.
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  sync:
+    name: Sync noctalia-dev/noctalia main
+    if: github.repository == 'skynet-core/noctalia'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork main
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
+
+      - name: Merge upstream main into sync branch
+        id: merge
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/noctalia-dev/noctalia.git
+          git fetch --no-tags upstream main
+
+          BEHIND=$(git rev-list --count HEAD..upstream/main)
+          if [ "$BEHIND" -eq 0 ]; then
+            echo "Already up to date with noctalia-dev/noctalia:main."
+            echo "status=up-to-date" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          UPSTREAM_SHA=$(git rev-parse --short upstream/main)
+          COMMITS=$(git log --oneline HEAD..upstream/main)
+          {
+            echo "commits<<EOF"
+            echo "$COMMITS"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "behind=$BEHIND" >> "$GITHUB_OUTPUT"
+          echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
+
+          git checkout -B sync/upstream-main main
+          if git merge --no-ff upstream/main -m "Merge branch 'noctalia-dev:main' into main"; then
+            git push --force origin sync/upstream-main
+            echo "status=merged" >> "$GITHUB_OUTPUT"
+          else
+            CONFLICTS=$(git diff --name-only --diff-filter=U)
+            git merge --abort || true
+            {
+              echo "conflicts<<EOF"
+              echo "$CONFLICTS"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+            echo "status=conflict" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open or update sync PR
+        if: steps.merge.outputs.status == 'merged'
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
+          BEHIND: ${{ steps.merge.outputs.behind }}
+          UPSTREAM_SHA: ${{ steps.merge.outputs.upstream_sha }}
+          COMMITS: ${{ steps.merge.outputs.commits }}
+        run: |
+          set -euo pipefail
+          TITLE="chore: sync upstream noctalia-dev/noctalia (${UPSTREAM_SHA})"
+          BODY=$(cat <<EOF
+          Automated merge of **${BEHIND}** new commit(s) from \`noctalia-dev/noctalia:main\` (\`${UPSTREAM_SHA}\`) into \`main\`.
+
+          ### Incoming Upstream Commits
+          \`\`\`
+          ${COMMITS}
+          \`\`\`
+
+          > Note: If CI did not start automatically because this PR was opened with the default \`GITHUB_TOKEN\`, close and reopen the PR (or configure a \`SYNC_PAT\` repository secret).
+          EOF
+          )
+
+          EXISTING_PR=$(gh pr list --head sync/upstream-main --base main --state open --json number --jq '.[0].number // ""')
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --title "$TITLE" --body "$BODY"
+          else
+            gh pr create --head sync/upstream-main --base main --title "$TITLE" --body "$BODY"
+          fi
+
+          # Close any previously opened conflict issue now that upstream merges cleanly.
+          CONFLICT_ISSUE=$(gh issue list --state open --search "in:title \"Upstream sync conflict with noctalia-dev/noctalia\"" --json number --jq '.[0].number // ""')
+          if [ -n "$CONFLICT_ISSUE" ]; then
+            gh issue close "$CONFLICT_ISSUE" --comment "Resolved: clean merge PR opened for upstream \`${UPSTREAM_SHA}\`."
+          fi
+
+      - name: Report merge conflict
+        if: steps.merge.outputs.status == 'conflict'
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
+          BEHIND: ${{ steps.merge.outputs.behind }}
+          UPSTREAM_SHA: ${{ steps.merge.outputs.upstream_sha }}
+          COMMITS: ${{ steps.merge.outputs.commits }}
+          CONFLICTS: ${{ steps.merge.outputs.conflicts }}
+        run: |
+          set -euo pipefail
+          TITLE="Upstream sync conflict with noctalia-dev/noctalia"
+          BODY=$(cat <<EOF
+          Automated sync of **${BEHIND}** commit(s) from \`noctalia-dev/noctalia:main\` (\`${UPSTREAM_SHA}\`) encountered merge conflicts.
+
+          ### Conflicting Files
+          \`\`\`
+          ${CONFLICTS}
+          \`\`\`
+
+          ### Incoming Upstream Commits
+          \`\`\`
+          ${COMMITS}
+          \`\`\`
+
+          ### Suggested Resolution
+          \`\`\`sh
+          git fetch origin && git fetch upstream
+          git checkout main && git merge --ff-only origin/main
+          git merge --no-ff upstream/main -m "Merge branch 'noctalia-dev:main' into main"
+          \`\`\`
+          EOF
+          )
+
+          EXISTING_ISSUE=$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // ""')
+          if [ -n "$EXISTING_ISSUE" ]; then
+            gh issue edit "$EXISTING_ISSUE" --body "$BODY"
+          else
+            gh issue create --title "$TITLE" --body "$BODY"
+          fi
+          echo "::warning::Upstream sync conflict detected in: ${CONFLICTS}"

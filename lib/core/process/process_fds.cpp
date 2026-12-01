@@ -11,11 +11,6 @@
 #include <string>
 #include <string_view>
 #include <sys/resource.h>
-#ifdef __FreeBSD__
-#include <sys/sysctl.h>
-#include <sys/types.h>
-#include <sys/user.h>
-#endif
 #include <unistd.h>
 #include <unordered_map>
 #include <vector>
@@ -24,7 +19,6 @@ namespace {
 
   constexpr Logger kLog("fdlimit");
 
-#ifndef __FreeBSD__
   bool isFdName(const char* name) {
     if (name == nullptr || name[0] == '\0') {
       return false;
@@ -36,7 +30,6 @@ namespace {
     }
     return true;
   }
-#endif
 
   std::string rlimitValue(rlim_t value) {
     if (value == RLIM_INFINITY) {
@@ -84,7 +77,6 @@ namespace {
     return target;
   }
 
-#ifndef __FreeBSD__
   std::string readFdTarget(const char* fdName) {
     const std::string path = std::string("/proc/self/fd/") + fdName;
     std::vector<char> buffer(512);
@@ -103,7 +95,6 @@ namespace {
       }
     }
   }
-#endif
 
 } // namespace
 
@@ -134,77 +125,13 @@ void ProcessFds::raiseOpenFileLimit() {
 
 std::string ProcessFds::describeOpenFileDescriptors(std::size_t maxTargets) {
   const std::string limit = rlimitSummary();
-  std::size_t count = 0;
-  std::unordered_map<std::string, std::size_t> targetCounts;
-
-#ifdef __FreeBSD__
-  int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_FILEDESC, static_cast<int>(::getpid())};
-  std::size_t len = 0;
-  if (::sysctl(mib, 4, nullptr, &len, nullptr, 0) != 0 || len == 0) {
-    return std::format("open_fds=unavailable (sysctl KERN_PROC_FILEDESC failed: {}), {}", std::strerror(errno), limit);
-  }
-  // Grow slightly in case a few descriptors open between sizing and fetching.
-  len += len / 4 + sizeof(kinfo_file) * 4;
-  std::vector<char> buffer(len);
-  if (::sysctl(mib, 4, buffer.data(), &len, nullptr, 0) != 0) {
-    return std::format("open_fds=unavailable (sysctl KERN_PROC_FILEDESC failed: {}), {}", std::strerror(errno), limit);
-  }
-
-  for (std::size_t offset = 0; offset + sizeof(int) <= len;) {
-    const auto* kif = reinterpret_cast<const kinfo_file*>(buffer.data() + offset);
-    if (kif->kf_structsize <= 0 || offset + static_cast<std::size_t>(kif->kf_structsize) > len) {
-      break;
-    }
-    offset += static_cast<std::size_t>(kif->kf_structsize);
-    if (kif->kf_fd < 0) {
-      continue;
-    }
-    ++count;
-    std::string bucket;
-    switch (kif->kf_type) {
-    case KF_TYPE_SOCKET:
-      bucket = "socket";
-      break;
-    case KF_TYPE_PIPE:
-      bucket = "pipe";
-      break;
-    case KF_TYPE_KQUEUE:
-      bucket = "kqueue";
-      break;
-    case KF_TYPE_EVENTFD:
-      bucket = "eventfd";
-      break;
-    case KF_TYPE_TIMERFD:
-      bucket = "timerfd";
-      break;
-    case KF_TYPE_INOTIFY:
-      bucket = "inotify";
-      break;
-    case KF_TYPE_SHM:
-      bucket = "shm";
-      break;
-    case KF_TYPE_FIFO:
-      bucket = "fifo";
-      break;
-    case KF_TYPE_PTS:
-      bucket = "pts";
-      break;
-    case KF_TYPE_VNODE:
-    case KF_TYPE_DEV:
-      bucket = kif->kf_path[0] != '\0' ? bucketTarget(kif->kf_path) : "vnode";
-      break;
-    default:
-      bucket = "other";
-      break;
-    }
-    ++targetCounts[bucket];
-  }
-#else
   DIR* dir = opendir("/proc/self/fd");
   if (dir == nullptr) {
     return std::format("open_fds=unavailable (opendir /proc/self/fd failed: {}), {}", std::strerror(errno), limit);
   }
 
+  std::size_t count = 0;
+  std::unordered_map<std::string, std::size_t> targetCounts;
   const int directoryFd = dirfd(dir);
   while (dirent* entry = readdir(dir)) {
     if (!isFdName(entry->d_name)) {
@@ -219,7 +146,6 @@ std::string ProcessFds::describeOpenFileDescriptors(std::size_t maxTargets) {
     ++targetCounts[bucketTarget(readFdTarget(entry->d_name))];
   }
   closedir(dir);
-#endif
 
   std::vector<std::pair<std::string, std::size_t>> targets;
   targets.reserve(targetCounts.size());

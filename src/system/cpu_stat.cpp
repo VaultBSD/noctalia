@@ -1,15 +1,13 @@
 #include "system/cpu_stat.h"
 
+#ifdef __FreeBSD__
+#include "platform/freebsd/freebsd_system_probes.h"
+#endif
 #include "util/sys_utils.h"
 
 #include <algorithm>
-#include <array>
 #include <fstream>
 #include <sstream>
-#ifdef __FreeBSD__
-#include <sys/resource.h>
-#include <sys/sysctl.h>
-#endif
 
 namespace noctalia::system::cpu_stat {
 
@@ -68,17 +66,7 @@ namespace noctalia::system::cpu_stat {
   std::optional<Totals> readTotals(const std::filesystem::path& statPath) {
 #ifdef __FreeBSD__
     if (statPath == "/proc/stat") {
-      std::array<long, CPUSTATES> cpTime{};
-      std::size_t size = sizeof(cpTime);
-      if (::sysctlbyname("kern.cp_time", cpTime.data(), &size, nullptr, 0) != 0 || size < sizeof(cpTime)) {
-        return std::nullopt;
-      }
-      Totals totals{};
-      totals.idle = static_cast<std::uint64_t>(std::max(0L, cpTime[CP_IDLE]));
-      for (std::size_t i = 0; i < CPUSTATES; ++i) {
-        totals.total += static_cast<std::uint64_t>(std::max(0L, cpTime[i]));
-      }
-      return totals;
+      return noctalia::platform::freebsd::readCpuStatTotals();
     }
 #endif
     std::ifstream file{statPath};
@@ -97,30 +85,7 @@ namespace noctalia::system::cpu_stat {
   std::optional<std::vector<Totals>> readCoreTotals(const std::filesystem::path& statPath) {
 #ifdef __FreeBSD__
     if (statPath == "/proc/stat") {
-      std::size_t size = 0;
-      if (::sysctlbyname("kern.cp_times", nullptr, &size, nullptr, 0) != 0 || size < sizeof(long) * CPUSTATES) {
-        return std::nullopt;
-      }
-      std::vector<long> cpTimes(size / sizeof(long));
-      if (::sysctlbyname("kern.cp_times", cpTimes.data(), &size, nullptr, 0) != 0) {
-        return std::nullopt;
-      }
-      const std::size_t coreCount = size / (sizeof(long) * CPUSTATES);
-      if (coreCount == 0) {
-        return std::nullopt;
-      }
-      std::vector<Totals> cores;
-      cores.reserve(coreCount);
-      for (std::size_t c = 0; c < coreCount; ++c) {
-        const long* row = cpTimes.data() + c * CPUSTATES;
-        Totals totals{};
-        totals.idle = static_cast<std::uint64_t>(std::max(0L, row[CP_IDLE]));
-        for (std::size_t i = 0; i < CPUSTATES; ++i) {
-          totals.total += static_cast<std::uint64_t>(std::max(0L, row[i]));
-        }
-        cores.push_back(totals);
-      }
-      return cores;
+      return noctalia::platform::freebsd::readCpuStatCoreTotals();
     }
 #endif
     std::ifstream file{statPath};
