@@ -31,7 +31,6 @@ namespace noctalia::platform::freebsd {
     Flex* m_section = nullptr;
     Label* m_valueLabel = nullptr;
     Slider* m_slider = nullptr;
-    Label* m_statusLabel = nullptr;
     Label* m_errorLabel = nullptr;
     Timer m_saveTimer;
     std::optional<std::uint32_t> m_pendingPercent;

@@ -466,8 +466,6 @@
         "firmware-managed": "Charging is managed by system firmware",
         "full-charge": "Can charge to 100%",
         "limit-label": "Charge limit",
-        "limit-pending": "Will save in 3s",
-        "limit-saving": "Saving…",
         "starts": "Starts below {start}%",
         "starts-stops": "Starts below {start}% · Stops at {end}%",
         "stops": "Stops at {end}%",

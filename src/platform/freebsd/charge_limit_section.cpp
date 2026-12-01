@@ -82,19 +82,12 @@ namespace noctalia::platform::freebsd {
                     if (clamped == cl.endThreshold) {
                       m_pendingPercent.reset();
                       m_saveTimer.stop();
-                      if (m_statusLabel != nullptr) {
-                        m_statusLabel->setVisible(cl.requestPending);
-                      }
                       return;
                     }
                     m_pendingPercent = clamped;
                     if (m_slider != nullptr && m_slider->dragging()) {
-                      // Defer countdown until drag ends; save after 3s of user inactivity.
+                      // Defer countdown until drag ends; save implicitly after 3s of user inactivity.
                       m_saveTimer.stop();
-                      if (m_statusLabel != nullptr) {
-                        m_statusLabel->setText(i18n::tr("control-center.power.charging.limit-pending"));
-                        m_statusLabel->setVisible(true);
-                      }
                     } else {
                       scheduleAutoSave();
                     }
@@ -103,18 +96,8 @@ namespace noctalia::platform::freebsd {
                   [this] {
                     if (m_pendingPercent.has_value()) {
                       scheduleAutoSave();
-                      PanelManager::instance().refresh();
                     }
                   },
-          })
-      );
-      sliderSection->addChild(
-          ui::label({
-              .out = &m_statusLabel,
-              .text = "",
-              .fontSize = Style::fontSizeCaption * scale,
-              .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
-              .visible = false,
           })
       );
       sliderSection->addChild(
@@ -143,16 +126,11 @@ namespace noctalia::platform::freebsd {
     m_section = nullptr;
     m_valueLabel = nullptr;
     m_slider = nullptr;
-    m_statusLabel = nullptr;
     m_errorLabel = nullptr;
   }
 
   void ChargeLimitSection::scheduleAutoSave() {
     m_saveTimer.start(kAutoSaveDelay, [this] { commitPending(); });
-    if (m_statusLabel != nullptr) {
-      m_statusLabel->setText(i18n::tr("control-center.power.charging.limit-pending"));
-      m_statusLabel->setVisible(true);
-    }
   }
 
   void ChargeLimitSection::commitPending() {
@@ -169,25 +147,13 @@ namespace noctalia::platform::freebsd {
     m_pendingPercent.reset();
     if (!shouldShow(cl.supported, onAc) || target == cl.endThreshold) {
       m_savingTarget.reset();
-      if (m_statusLabel != nullptr) {
-        m_statusLabel->setVisible(cl.requestPending);
-      }
       return;
     }
 
     // Hold target across the synchronous requestPending callback so the thumb does not jump back while saving.
     m_savingTarget = target;
-    const bool dispatched = m_powerProfiles->setChargeEndThreshold(target);
-    if (!dispatched) {
+    if (!m_powerProfiles->setChargeEndThreshold(target)) {
       m_savingTarget.reset();
-    }
-    if (m_statusLabel != nullptr) {
-      if (dispatched) {
-        m_statusLabel->setText(i18n::tr("control-center.power.charging.limit-saving"));
-        m_statusLabel->setVisible(true);
-      } else {
-        m_statusLabel->setVisible(cl.requestPending);
-      }
     }
     PanelManager::instance().refresh();
   }
@@ -239,18 +205,6 @@ namespace noctalia::platform::freebsd {
       m_syncingSlider = false;
       if (m_valueLabel != nullptr) {
         m_valueLabel->setText(std::to_string(displayPercent) + "%");
-      }
-    }
-
-    if (m_statusLabel != nullptr) {
-      if (cl.requestPending) {
-        m_statusLabel->setText(i18n::tr("control-center.power.charging.limit-saving"));
-        m_statusLabel->setVisible(true);
-      } else if (m_pendingPercent.has_value()) {
-        m_statusLabel->setText(i18n::tr("control-center.power.charging.limit-pending"));
-        m_statusLabel->setVisible(true);
-      } else {
-        m_statusLabel->setVisible(false);
       }
     }
 
