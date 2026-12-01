@@ -1,5 +1,8 @@
 #include "system/cpu_temp_sensor.h"
 
+#ifdef __FreeBSD__
+#include "platform/freebsd/freebsd_system_probes.h"
+#endif
 #include "util/file_utils.h"
 #include "util/string_utils.h"
 
@@ -10,9 +13,6 @@
 #include <fstream>
 #include <string>
 #include <string_view>
-#ifdef __FreeBSD__
-#include <sys/sysctl.h>
-#endif
 #include <system_error>
 #include <vector>
 
@@ -364,39 +364,6 @@ namespace noctalia::system::cpu_temp {
       };
     }
 
-#ifdef __FreeBSD__
-    std::optional<double> readSysctlDecikelvin(const char* name) {
-      int raw = 0;
-      std::size_t size = sizeof(raw);
-      if (::sysctlbyname(name, &raw, &size, nullptr, 0) != 0 || size != sizeof(raw) || raw <= 0) {
-        return std::nullopt;
-      }
-      const double celsius = (static_cast<double>(raw) - 2731.5) / 10.0;
-      if (celsius < -50.0 || celsius > 150.0) {
-        return std::nullopt;
-      }
-      return celsius;
-    }
-
-    std::optional<Reading> readFreeBsdCpuTemp() {
-      int ncpu = 1;
-      std::size_t ncpuSize = sizeof(ncpu);
-      if (::sysctlbyname("hw.ncpu", &ncpu, &ncpuSize, nullptr, 0) != 0 || ncpu <= 0) {
-        ncpu = 1;
-      }
-      for (int i = 0; i < ncpu; ++i) {
-        const std::string key = std::format("dev.cpu.{}.temperature", i);
-        if (const auto tempC = readSysctlDecikelvin(key.c_str())) {
-          return Reading{.tempC = *tempC, .source = std::format("sysctl:{}", key)};
-        }
-      }
-      if (const auto tempC = readSysctlDecikelvin("hw.acpi.thermal.tz0.temperature")) {
-        return Reading{.tempC = *tempC, .source = "sysctl:hw.acpi.thermal.tz0.temperature"};
-      }
-      return std::nullopt;
-    }
-#endif
-
   } // namespace
 
   ProbeResult read(
@@ -417,7 +384,7 @@ namespace noctalia::system::cpu_temp {
 
 #ifdef __FreeBSD__
     if (hwmonRoot == "/sys/class/hwmon") {
-      if (auto bsdTemp = readFreeBsdCpuTemp(); bsdTemp.has_value()) {
+      if (auto bsdTemp = noctalia::platform::freebsd::readCpuTemp(); bsdTemp.has_value()) {
         return ProbeResult{.reading = std::move(bsdTemp), .error = {}};
       }
     }

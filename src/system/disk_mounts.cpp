@@ -1,15 +1,14 @@
 #include "system/disk_mounts.h"
 
+#ifdef __FreeBSD__
+#include "platform/freebsd/freebsd_system_probes.h"
+#endif
+
 #include <algorithm>
 #include <cctype>
 #include <fstream>
 #include <sstream>
 #include <string_view>
-#ifdef __FreeBSD__
-#include <sys/mount.h>
-#include <sys/param.h>
-#include <sys/ucred.h>
-#endif
 #include <unordered_map>
 
 namespace {
@@ -39,37 +38,7 @@ namespace {
 std::vector<DiskMount> physicalDiskMounts(const std::filesystem::path& mountsFile) {
 #ifdef __FreeBSD__
   if (mountsFile == "/proc/mounts") {
-    struct statfs* mntbuf = nullptr;
-    const int count = ::getmntinfo(&mntbuf, MNT_NOWAIT);
-    if (count <= 0 || mntbuf == nullptr) {
-      return {};
-    }
-
-    std::unordered_map<std::string, DiskMount> bySource;
-    for (int i = 0; i < count; ++i) {
-      std::string source = mntbuf[i].f_mntfromname;
-      std::string path = mntbuf[i].f_mntonname;
-      std::string filesystem = mntbuf[i].f_fstypename;
-      if ((!source.starts_with("/dev/") && filesystem != "zfs") || filesystem == "devfs") {
-        continue;
-      }
-      if (path == "/boot" || path.starts_with("/boot/")) {
-        continue;
-      }
-
-      const auto it = bySource.find(source);
-      if (it == bySource.end() || path.size() < it->second.path.size()) {
-        bySource[source] = DiskMount{.path = std::move(path), .source = source, .filesystem = std::move(filesystem)};
-      }
-    }
-
-    std::vector<DiskMount> mounts;
-    mounts.reserve(bySource.size());
-    for (auto& entry : bySource) {
-      mounts.push_back(std::move(entry.second));
-    }
-    std::ranges::sort(mounts, {}, &DiskMount::path);
-    return mounts;
+    return noctalia::platform::freebsd::readPhysicalDiskMounts();
   }
 #endif
   std::ifstream file{mountsFile};

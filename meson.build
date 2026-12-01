@@ -24,14 +24,6 @@ if is_libcxx
   endif
 endif
 
-# On FreeBSD, base clang does not search LOCALBASE (/usr/local/include) by default.
-# Use -idirafter so base system headers (e.g. native FreeBSD 15 <sys/inotify.h>)
-# retain priority over port shims like devel/libinotify.
-if host_machine.system() == 'freebsd'
-  add_project_arguments('-idirafter', '/usr/local/include', language: ['c', 'cpp'])
-  add_project_link_arguments('-L/usr/local/lib', language: ['c', 'cpp'])
-endif
-
 # Sanitizers are enabled via meson's built-in -Db_sanitize=address,undefined.
 # lsan_suppressions.cpp is only needed when address sanitizer is active.
 sanitize = get_option('b_sanitize') != 'none'
@@ -98,20 +90,11 @@ libxml2_dep         = dependency('libxml-2.0')
 md4c_dep            = dependency('md4c')
 nlohmann_dep        = dependency('nlohmann_json')
 tomlplusplus_dep    = dependency('tomlplusplus', include_type: 'system')
-if host_machine.system() == 'freebsd'
-  # FreeBSD's libtomlplusplus.so does not export toml::v3::ex::parse_error RTTI,
-  # causing catch (const toml::parse_error&) across the DSO boundary to terminate.
-  tomlplusplus_dep = declare_dependency(
-    dependencies: [tomlplusplus_dep.partial_dependency(includes: true)],
-    compile_args: ['-DTOML_HEADER_ONLY=1'],
-  )
-endif
 libical_dep         = dependency('libical')
 pam_dep             = cc.find_library('pam')
 dl_dep              = cpp.find_library('dl', required: false)
 threads_dep         = dependency('threads')
-lib80211_deps       = host_machine.system() == 'freebsd' ? [cpp.find_library('80211', required: true)] : []
-libmixer_deps       = host_machine.system() == 'freebsd' ? [cpp.find_library('mixer', required: true)] : []
+subdir('src/platform/freebsd')
 
 jemalloc_option = get_option('jemalloc')
 is_glibc = cpp.has_header('features.h') and cpp.get_define('__GLIBC__', prefix: '#include <features.h>') != ''
@@ -581,14 +564,6 @@ _noctalia_sources = files(
   'src/pipewire/pipewire_spectrum.cpp',
   'src/pipewire/pipewire_sound_output.cpp',
   'src/pipewire/sound_player.cpp',
-  'src/platform/freebsd/charge_limit_section.cpp',
-  'src/platform/freebsd/freebsd_accounts_impl.cpp',
-  'src/platform/freebsd/freebsd_backlight_backend.cpp',
-  'src/platform/freebsd/freebsd_network_factory.cpp',
-  'src/platform/freebsd/freebsd_network_service.cpp',
-  'src/platform/freebsd/freebsd_oss_audio_impl.cpp',
-  'src/platform/freebsd/freebsd_oss_sound_output.cpp',
-  'src/platform/freebsd/freebsd_power_profiles_impl.cpp',
   'src/scripting/luau_host.cpp',
   'src/scripting/plugin_catalog.cpp',
   'src/scripting/plugin_file_cache.cpp',
@@ -1036,7 +1011,7 @@ _noctalia_sources = files(
   'src/cli/help.cpp',
   'src/theme/cli.cpp',
   'src/ipc/cli.cpp',
-)
+) + freebsd_platform_sources
 
 git_program = find_program('git', required: false)
 if git_program.found()
@@ -1098,7 +1073,7 @@ _noctalia_system_dependencies = [
   libwebp_dep,
   sndfile_dep,
   threads_dep,
-] + jemalloc_deps + lib80211_deps + libmixer_deps + (dl_dep.found() ? [dl_dep] : [])
+] + jemalloc_deps + freebsd_platform_deps + (dl_dep.found() ? [dl_dep] : [])
 
 _noctalia_dependencies = _noctalia_system_dependencies + [
   fzy_dep,
@@ -1323,8 +1298,6 @@ if build_tests
     'ext_toplevel_capture_target',
     'fcitx_status',
     'format_units',
-    'freebsd_network',
-    'freebsd_oss_audio',
     'freedesktop_key_file',
     'firefox_theme_manifest',
     'fixed_palette_json',
@@ -1385,8 +1358,6 @@ if build_tests
     'plugin_source_locks',
     'plugin_source_paths',
     'pixel_stream_client',
-    'platform_service',
-    'freebsd_backlight',
     'scheme',
     'screenshot_region_badge',
     'screenshot_ipc_request',
@@ -1431,7 +1402,7 @@ if build_tests
     'window_switcher_shortcut_state',
     'workspace_alert_service',
     'workspaces_widget',
-  ]
+  ] + freebsd_platform_tests
 
   foreach _test_group : [
     [_ui_test_names, _ui_test_dep],

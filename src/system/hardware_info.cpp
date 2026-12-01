@@ -3,6 +3,9 @@
 #include "compositors/compositor_detect.h"
 #include "core/deferred_call.h"
 #include "i18n/i18n.h"
+#ifdef __FreeBSD__
+#include "platform/freebsd/freebsd_system_probes.h"
+#endif
 #include "system/disk_mounts.h"
 #include "system/format_units.h"
 #include "system/process.h"
@@ -19,30 +22,12 @@
 #include <mutex>
 #include <string>
 #include <sys/statvfs.h>
-#ifdef __FreeBSD__
-#include <sys/sysctl.h>
-#endif
 #include <vector>
 
 namespace {
 
+#ifndef __FreeBSD__
   std::string readCpuModel() {
-#ifdef __FreeBSD__
-    std::size_t len = 0;
-    if (::sysctlbyname("hw.model", nullptr, &len, nullptr, 0) == 0 && len > 0) {
-      std::string model(len, '\0');
-      if (::sysctlbyname("hw.model", model.data(), &len, nullptr, 0) == 0) {
-        while (!model.empty() && model.back() == '\0') {
-          model.pop_back();
-        }
-        const std::string trimmed = StringUtils::trim(model);
-        if (!trimmed.empty()) {
-          return trimmed;
-        }
-      }
-    }
-    return i18n::tr("system.hardware.unknown-cpu");
-#else
     std::ifstream file{"/proc/cpuinfo"};
     if (!file.is_open()) {
       return i18n::tr("system.hardware.unknown-cpu");
@@ -58,10 +43,8 @@ namespace {
       }
     }
     return i18n::tr("system.hardware.unknown-cpu");
-#endif
   }
 
-#ifndef __FreeBSD__
   std::string_view shortVendorPrefix(const std::string& vendorName) {
     if (vendorName.contains("AMD") || vendorName.contains("ATI")) {
       return "AMD";
@@ -224,40 +207,8 @@ namespace {
     std::getline(file, line);
     return StringUtils::trim(line);
   }
-#endif
 
   std::string detectGpu() {
-#ifdef __FreeBSD__
-    auto readSysctlString = [](const std::string& name) -> std::string {
-      std::size_t len = 0;
-      if (::sysctlbyname(name.c_str(), nullptr, &len, nullptr, 0) != 0 || len == 0) {
-        return {};
-      }
-      std::string out(len, '\0');
-      if (::sysctlbyname(name.c_str(), out.data(), &len, nullptr, 0) != 0) {
-        return {};
-      }
-      while (!out.empty() && out.back() == '\0') {
-        out.pop_back();
-      }
-      return StringUtils::trim(out);
-    };
-
-    std::vector<std::string> gpus;
-    for (int i = 0; i < 8; ++i) {
-      std::string desc = readSysctlString("dev.vgapci." + std::to_string(i) + ".%desc");
-      if (desc.empty()) {
-        desc = readSysctlString("dev.virtio_gpu_drm." + std::to_string(i) + ".%desc");
-      }
-      if (!desc.empty() && !std::ranges::contains(gpus, desc)) {
-        gpus.push_back(std::move(desc));
-      }
-    }
-    if (!gpus.empty()) {
-      return StringUtils::join(gpus, " · ");
-    }
-    return i18n::tr("system.hardware.unknown-gpu");
-#else
     namespace fs = std::filesystem;
 
     const fs::path drmRoot{"/sys/class/drm"};
@@ -361,18 +312,9 @@ namespace {
     }
 
     return i18n::tr("system.hardware.unknown-gpu");
-#endif
   }
 
   std::string detectMemoryTotal() {
-#ifdef __FreeBSD__
-    std::uint64_t physmem = 0;
-    std::size_t len = sizeof(physmem);
-    if (::sysctlbyname("hw.physmem", &physmem, &len, nullptr, 0) == 0 && physmem > 0) {
-      return FormatUnits::formatBinaryBytesAsGib(physmem);
-    }
-    return i18n::tr("system.hardware.unknown");
-#else
     std::ifstream file{"/proc/meminfo"};
     if (!file.is_open()) {
       return i18n::tr("system.hardware.unknown");
@@ -397,8 +339,8 @@ namespace {
       return FormatUnits::formatBinaryBytesAsGib(totalKb * 1024ULL);
     }
     return i18n::tr("system.hardware.unknown");
-#endif
   }
+#endif
 
   std::string detectCompositor() {
     const auto kind = compositors::detect();
@@ -474,21 +416,33 @@ namespace {
 std::string cpuModelName() {
   static std::once_flag flag;
   static std::string cached;
+#ifdef __FreeBSD__
+  std::call_once(flag, [&] { cached = noctalia::platform::freebsd::readCpuModel(); });
+#else
   std::call_once(flag, [&] { cached = readCpuModel(); });
+#endif
   return cached;
 }
 
 std::string gpuLabel() {
   static std::once_flag flag;
   static std::string cached;
+#ifdef __FreeBSD__
+  std::call_once(flag, [&] { cached = noctalia::platform::freebsd::detectGpu(); });
+#else
   std::call_once(flag, [&] { cached = detectGpu(); });
+#endif
   return cached;
 }
 
 std::string memoryTotalLabel() {
   static std::once_flag flag;
   static std::string cached;
+#ifdef __FreeBSD__
+  std::call_once(flag, [&] { cached = noctalia::platform::freebsd::detectMemoryTotal(); });
+#else
   std::call_once(flag, [&] { cached = detectMemoryTotal(); });
+#endif
   return cached;
 }
 
