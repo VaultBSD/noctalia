@@ -6,11 +6,13 @@
 #include "render/core/renderer.h"
 #include "time/time_format.h"
 #include "ui/builders.h"
+#include "ui/controls/slider.h"
 #include "ui/controls/toggle.h"
 #include "ui/palette.h"
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <format>
 #include <memory>
@@ -20,6 +22,8 @@
 using namespace control_center;
 
 namespace {
+
+  constexpr auto kChargeLimitAutoSaveDelay = std::chrono::seconds(3);
 
   ColorRole healthRole(double health) {
     if (health >= 80.0) {
@@ -112,8 +116,12 @@ bool PowerTab::shouldShowChargeLimit(const UPowerChargeLimitState& state) noexce
   return hasNumericThreshold || firmwareManaged || chargeLimitControlState(state).visible;
 }
 
+bool PowerTab::shouldShowChargeLimitSlider(bool supported, bool onAc) noexcept { return supported && onAc; }
+
 PowerTab::PowerTab(UPowerService* upower, PowerProfilesService* powerProfiles)
     : m_upower(upower), m_powerProfiles(powerProfiles) {}
+
+bool PowerTab::dragging() const noexcept { return m_chargeLimitSlider != nullptr && m_chargeLimitSlider->dragging(); }
 
 std::unique_ptr<Flex> PowerTab::create() {
   const float scale = contentScale();
@@ -166,7 +174,7 @@ std::unique_ptr<Flex> PowerTab::create() {
 }
 
 void PowerTab::buildChargingCard(Flex& root, float scale) {
-  if (m_upower == nullptr) {
+  if (m_upower == nullptr && !PowerProfilesService::kChargeLimitSupported) {
     return;
   }
 
@@ -185,6 +193,104 @@ void PowerTab::buildChargingCard(Flex& root, float scale) {
           .gap = Style::spaceMd * scale,
       })
   );
+
+  if constexpr (PowerProfilesService::kChargeLimitSupported) {
+    auto sliderSection = ui::column({
+        .out = &m_chargeLimitSliderSection,
+        .align = FlexAlign::Stretch,
+        .gap = Style::spaceXs * scale,
+        .visible = false,
+    });
+    sliderSection->addChild(
+        ui::row(
+            {.align = FlexAlign::Center, .gap = Style::spaceSm * scale},
+            ui::label({
+                .text = i18n::tr("control-center.power.charging.limit-label"),
+                .fontSize = Style::fontSizeBody * scale,
+                .color = colorSpecFromRole(ColorRole::OnSurface),
+                .flexGrow = 1.0F,
+            }),
+            ui::label({
+                .out = &m_chargeLimitValueLabel,
+                .text = "100%",
+                .fontSize = Style::fontSizeBody * scale,
+                .fontWeight = FontWeight::Bold,
+                .color = colorSpecFromRole(ColorRole::Primary),
+            })
+        )
+    );
+    sliderSection->addChild(
+        ui::slider({
+            .out = &m_chargeLimitSlider,
+            .minValue = 40.0,
+            .maxValue = 100.0,
+            .step = 1.0,
+            .value = 100.0,
+            .trackHeight = Style::sliderTrackHeight * scale,
+            .thumbSize = Style::sliderThumbSize * scale,
+            .controlHeight = Style::controlHeight * scale,
+            .flexGrow = 1.0F,
+            .onValueChanged =
+                [this](double value) {
+                  if (m_syncingChargeLimitSlider || m_powerProfiles == nullptr) {
+                    return;
+                  }
+                  const auto& cl = m_powerProfiles->chargeLimit();
+                  const auto minBound = static_cast<long>(cl.minEndThreshold);
+                  const auto maxBound = static_cast<long>(cl.maxEndThreshold);
+                  const auto clamped = static_cast<std::uint32_t>(std::clamp(std::lround(value), minBound, maxBound));
+                  if (m_chargeLimitValueLabel != nullptr) {
+                    m_chargeLimitValueLabel->setText(std::to_string(clamped) + "%");
+                  }
+                  if (clamped == cl.endThreshold) {
+                    m_pendingChargeLimit.reset();
+                    m_chargeLimitSaveTimer.stop();
+                    if (m_chargeLimitStatusLabel != nullptr) {
+                      m_chargeLimitStatusLabel->setVisible(cl.requestPending);
+                    }
+                    return;
+                  }
+                  m_pendingChargeLimit = clamped;
+                  if (m_chargeLimitSlider != nullptr && m_chargeLimitSlider->dragging()) {
+                    // Defer countdown until drag ends; save after 3s of user inactivity.
+                    m_chargeLimitSaveTimer.stop();
+                    if (m_chargeLimitStatusLabel != nullptr) {
+                      m_chargeLimitStatusLabel->setText(i18n::tr("control-center.power.charging.limit-pending"));
+                      m_chargeLimitStatusLabel->setVisible(true);
+                    }
+                  } else {
+                    scheduleChargeLimitAutoSave();
+                  }
+                },
+            .onDragEnd =
+                [this] {
+                  if (m_pendingChargeLimit.has_value()) {
+                    scheduleChargeLimitAutoSave();
+                  }
+                },
+        })
+    );
+    sliderSection->addChild(
+        ui::label({
+            .out = &m_chargeLimitStatusLabel,
+            .text = "",
+            .fontSize = Style::fontSizeCaption * scale,
+            .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+            .visible = false,
+        })
+    );
+    sliderSection->addChild(
+        ui::label({
+            .out = &m_chargeLimitErrorLabel,
+            .text = "",
+            .fontSize = Style::fontSizeCaption * scale,
+            .color = colorSpecFromRole(ColorRole::Error),
+            .visible = false,
+        })
+    );
+    card->addChild(std::move(sliderSection));
+  }
+
   root.addChild(std::move(card));
 }
 
@@ -427,6 +533,11 @@ void PowerTab::onClose() {
   m_chargingList = nullptr;
   m_chargeLimitRows.clear();
   m_lastChargeLimitKey.clear();
+  m_chargeLimitSliderSection = nullptr;
+  m_chargeLimitValueLabel = nullptr;
+  m_chargeLimitSlider = nullptr;
+  m_chargeLimitStatusLabel = nullptr;
+  m_chargeLimitErrorLabel = nullptr;
   m_profilesCard = nullptr;
   m_profiles = nullptr;
   m_inhibitedRow = nullptr;
@@ -475,14 +586,16 @@ void PowerTab::updateEmptyState() {
 }
 
 void PowerTab::rebuildChargeLimits() {
-  if (m_chargingCard == nullptr || m_chargingList == nullptr || m_upower == nullptr) {
+  if (m_chargingCard == nullptr) {
     return;
   }
 
   std::vector<UPowerDeviceInfo> batteries;
-  for (auto& device : m_upower->batteryDevices()) {
-    if (device.isLaptopBattery() && device.isPresent && shouldShowChargeLimit(device.chargeLimit)) {
-      batteries.push_back(std::move(device));
+  if (m_upower != nullptr) {
+    for (auto& device : m_upower->batteryDevices()) {
+      if (device.isLaptopBattery() && device.isPresent && shouldShowChargeLimit(device.chargeLimit)) {
+        batteries.push_back(std::move(device));
+      }
     }
   }
 
@@ -492,7 +605,7 @@ void PowerTab::rebuildChargeLimits() {
     key += ';';
   }
 
-  if (key != m_lastChargeLimitKey) {
+  if (m_chargingList != nullptr && key != m_lastChargeLimitKey) {
     m_lastChargeLimitKey = key;
     for (auto& entry : m_chargeLimitRows) {
       if (entry.row != nullptr) {
@@ -585,7 +698,11 @@ void PowerTab::rebuildChargeLimits() {
     }
   }
 
-  m_chargingCard->setVisible(!batteries.empty());
+  if (m_chargingList != nullptr) {
+    m_chargingList->setVisible(!batteries.empty());
+  }
+  const bool showSlider = syncChargeLimitSlider();
+  m_chargingCard->setVisible(!batteries.empty() || showSlider);
   for (std::size_t i = 0; i < batteries.size() && i < m_chargeLimitRows.size(); ++i) {
     const auto& state = batteries[i].chargeLimit;
     auto& row = m_chargeLimitRows[i];
@@ -661,6 +778,106 @@ void PowerTab::rebuildChargeLimits() {
       );
     }
   }
+}
+
+void PowerTab::scheduleChargeLimitAutoSave() {
+  m_chargeLimitSaveTimer.start(kChargeLimitAutoSaveDelay, [this] { commitPendingChargeLimit(); });
+  if (m_chargeLimitStatusLabel != nullptr) {
+    m_chargeLimitStatusLabel->setText(i18n::tr("control-center.power.charging.limit-pending"));
+    m_chargeLimitStatusLabel->setVisible(true);
+  }
+}
+
+void PowerTab::commitPendingChargeLimit() {
+  if (!m_pendingChargeLimit.has_value() || m_powerProfiles == nullptr) {
+    return;
+  }
+  if (m_chargeLimitSlider != nullptr && m_chargeLimitSlider->dragging()) {
+    return;
+  }
+
+  const bool onAc = m_upower != nullptr && m_upower->externalPowerConnected().value_or(false);
+  const auto& cl = m_powerProfiles->chargeLimit();
+  const std::uint32_t target = *m_pendingChargeLimit;
+  m_pendingChargeLimit.reset();
+  if (!shouldShowChargeLimitSlider(cl.supported, onAc) || target == cl.endThreshold) {
+    if (m_chargeLimitStatusLabel != nullptr) {
+      m_chargeLimitStatusLabel->setVisible(cl.requestPending);
+    }
+    return;
+  }
+
+  (void)m_powerProfiles->setChargeEndThreshold(target);
+  if (m_chargeLimitStatusLabel != nullptr) {
+    m_chargeLimitStatusLabel->setText(i18n::tr("control-center.power.charging.limit-saving"));
+    m_chargeLimitStatusLabel->setVisible(true);
+  }
+}
+
+bool PowerTab::syncChargeLimitSlider() {
+  if constexpr (!PowerProfilesService::kChargeLimitSupported) {
+    if (m_chargeLimitSliderSection != nullptr) {
+      m_chargeLimitSliderSection->setVisible(false);
+    }
+    return false;
+  }
+
+  if (m_chargeLimitSliderSection == nullptr || m_chargeLimitSlider == nullptr) {
+    return false;
+  }
+
+  const bool onAc = m_upower != nullptr && m_upower->externalPowerConnected().value_or(false);
+  const bool supported = m_powerProfiles != nullptr && m_powerProfiles->chargeLimit().supported;
+  if (!shouldShowChargeLimitSlider(supported, onAc)) {
+    m_chargeLimitSliderSection->setVisible(false);
+    m_chargeLimitSaveTimer.stop();
+    m_pendingChargeLimit.reset();
+    return false;
+  }
+
+  const auto& cl = m_powerProfiles->chargeLimit();
+  m_chargeLimitSliderSection->setVisible(true);
+  m_chargeLimitSlider->setEnabled(!cl.requestPending);
+  m_chargeLimitSlider->setRange(static_cast<double>(cl.minEndThreshold), static_cast<double>(cl.maxEndThreshold));
+
+  if (!m_chargeLimitSlider->dragging()) {
+    const std::uint32_t displayPercent = m_pendingChargeLimit.has_value()
+        ? std::clamp(*m_pendingChargeLimit, cl.minEndThreshold, cl.maxEndThreshold)
+        : std::clamp(cl.endThreshold, cl.minEndThreshold, cl.maxEndThreshold);
+    m_syncingChargeLimitSlider = true;
+    m_chargeLimitSlider->setValue(static_cast<double>(displayPercent));
+    m_syncingChargeLimitSlider = false;
+    if (m_chargeLimitValueLabel != nullptr) {
+      m_chargeLimitValueLabel->setText(std::to_string(displayPercent) + "%");
+    }
+  }
+
+  if (m_chargeLimitStatusLabel != nullptr) {
+    if (cl.requestPending) {
+      m_chargeLimitStatusLabel->setText(i18n::tr("control-center.power.charging.limit-saving"));
+      m_chargeLimitStatusLabel->setVisible(true);
+    } else if (m_pendingChargeLimit.has_value()) {
+      m_chargeLimitStatusLabel->setText(i18n::tr("control-center.power.charging.limit-pending"));
+      m_chargeLimitStatusLabel->setVisible(true);
+    } else {
+      m_chargeLimitStatusLabel->setVisible(false);
+    }
+  }
+
+  if (m_chargeLimitErrorLabel != nullptr) {
+    const bool hasError = cl.operationError != PowerChargeLimitError::None;
+    m_chargeLimitErrorLabel->setVisible(hasError);
+    if (hasError) {
+      m_chargeLimitErrorLabel->setText(
+          i18n::tr(
+              cl.operationError == PowerChargeLimitError::PermissionDenied
+                  ? "control-center.power.charging.error-denied"
+                  : "control-center.power.charging.error-failed"
+          )
+      );
+    }
+  }
+  return true;
 }
 
 void PowerTab::syncBatteryStatus() {

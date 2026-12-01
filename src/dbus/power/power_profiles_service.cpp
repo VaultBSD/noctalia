@@ -178,6 +178,12 @@ UpowerPowerProfilesImpl::~UpowerPowerProfilesImpl() { m_lifetimeToken.reset(); }
 
 void UpowerPowerProfilesImpl::setChangeCallback(ChangeCallback callback) { m_changeCallback = std::move(callback); }
 
+void UpowerPowerProfilesImpl::notifyStateChanged() {
+  if (m_changeCallback) {
+    m_changeCallback(m_state, PowerProfilesChangeOrigin::External);
+  }
+}
+
 void UpowerPowerProfilesImpl::refresh() {
   if (m_refreshInFlight) {
     m_refreshQueued = true;

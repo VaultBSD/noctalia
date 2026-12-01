@@ -1,8 +1,10 @@
 #pragma once
 
+#include "core/timer_manager.h"
 #include "shell/control_center/tab.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -13,6 +15,7 @@ class ProgressBar;
 class Renderer;
 class ScrollView;
 class Segmented;
+class Slider;
 class Toggle;
 class UPowerService;
 class PowerProfilesService;
@@ -25,6 +28,7 @@ public:
 
   std::unique_ptr<Flex> create() override;
   void onClose() override;
+  bool dragging() const noexcept;
 
 private:
   friend class PowerTabTestAccess;
@@ -49,6 +53,7 @@ private:
   static ChargeLimitMode classifyChargeLimit(const UPowerChargeLimitState& state) noexcept;
   static ChargeLimitControlState chargeLimitControlState(const UPowerChargeLimitState& state) noexcept;
   static bool shouldShowChargeLimit(const UPowerChargeLimitState& state) noexcept;
+  static bool shouldShowChargeLimitSlider(bool supported, bool onAc) noexcept;
 
   void doLayout(Renderer& renderer, float contentWidth, float bodyHeight) override;
   void doUpdate(Renderer& renderer) override;
@@ -61,6 +66,9 @@ private:
 
   void syncBatteryStatus();
   void rebuildChargeLimits();
+  bool syncChargeLimitSlider();
+  void scheduleChargeLimitAutoSave();
+  void commitPendingChargeLimit();
   void syncPowerProfiles();
   void syncBatteryHealth();
   void rebuildPeripherals();
@@ -100,6 +108,14 @@ private:
   };
   std::vector<ChargeLimitRow> m_chargeLimitRows;
   std::string m_lastChargeLimitKey;
+  Flex* m_chargeLimitSliderSection = nullptr;
+  Label* m_chargeLimitValueLabel = nullptr;
+  Slider* m_chargeLimitSlider = nullptr;
+  Label* m_chargeLimitStatusLabel = nullptr;
+  Label* m_chargeLimitErrorLabel = nullptr;
+  Timer m_chargeLimitSaveTimer;
+  std::optional<std::uint32_t> m_pendingChargeLimit;
+  bool m_syncingChargeLimitSlider = false;
 
   // Power profiles
   Flex* m_profilesCard = nullptr;
