@@ -66,12 +66,16 @@ FreebsdPowerProfilesImpl::FreebsdPowerProfilesImpl(SystemBus& bus) : UpowerPower
   // Use a separate proxy so PropertiesChanged subscription does not collide with UpowerPowerProfilesImpl::m_proxy.
   m_chargeLimitProxy = sdbus::createProxy(systemBus().connection(), kPowerProfilesBusName, kPowerProfilesObjectPath);
 
+  const std::weak_ptr<int> lifetimeToken = m_chargeLimitLifetimeToken;
   m_chargeLimitProxy->uponSignal("PropertiesChanged")
       .onInterface(kPropertiesInterface)
-      .call([this](
+      .call([this, lifetimeToken](
                 const std::string& interfaceName, const VariantMap& changedProperties,
                 const std::vector<std::string>& invalidatedProperties
             ) {
+        if (lifetimeToken.expired()) {
+          return;
+        }
         if (interfaceName != kChargeLimitInterface) {
           return;
         }
@@ -83,7 +87,10 @@ FreebsdPowerProfilesImpl::FreebsdPowerProfilesImpl(SystemBus& bus) : UpowerPower
   refreshChargeLimit();
 }
 
-FreebsdPowerProfilesImpl::~FreebsdPowerProfilesImpl() { m_chargeLimitLifetimeToken.reset(); }
+FreebsdPowerProfilesImpl::~FreebsdPowerProfilesImpl() {
+  m_chargeLimitProxy.reset();
+  m_chargeLimitLifetimeToken.reset();
+}
 
 void FreebsdPowerProfilesImpl::refresh() {
   UpowerPowerProfilesImpl::refresh();
@@ -110,11 +117,19 @@ PowerChargeLimitState FreebsdPowerProfilesImpl::decodeChargeLimitProperties(
     return next;
   }
 
-  const std::uint32_t rawEnd = optionalProperty<std::uint32_t>(properties, "EndThreshold").value_or(maxEnd);
+  const std::optional<std::uint32_t> rawEnd = optionalProperty<std::uint32_t>(properties, "EndThreshold");
+  if (!rawEnd.has_value() || *rawEnd > 100U) {
+    next.operationError = PowerChargeLimitError::None;
+    return next;
+  }
+
   next.supported = true;
   next.minEndThreshold = minEnd;
   next.maxEndThreshold = maxEnd;
-  next.endThreshold = std::clamp(rawEnd, minEnd, maxEnd);
+  next.endThreshold = std::clamp(*rawEnd, minEnd, maxEnd);
+  if (!previous.requestPending && next.endThreshold != previous.endThreshold) {
+    next.operationError = PowerChargeLimitError::None;
+  }
   return next;
 }
 
@@ -138,15 +153,19 @@ void FreebsdPowerProfilesImpl::refreshChargeLimit() {
 
           if (err.has_value()) {
             kLog.debug("bsdupowerd charge limit refresh unavailable: {}", err->what());
-            if (!m_chargeLimit.supported && isTimeoutError(*err)) {
+            if (!m_chargeLimit.supported && isTimeoutError(*err) && m_consecutiveTimeouts < kMaxConsecutiveTimeouts) {
+              ++m_consecutiveTimeouts;
               m_chargeLimitRefreshQueued = true;
             } else {
-              PowerChargeLimitState unsupported;
-              unsupported.requestPending = m_chargeLimit.requestPending;
-              unsupported.operationError = m_chargeLimit.operationError;
-              applyChargeLimitState(unsupported);
+              m_consecutiveTimeouts = 0U;
+              if (!m_chargeLimit.requestPending) {
+                PowerChargeLimitState unsupported;
+                unsupported.operationError = m_chargeLimit.operationError;
+                applyChargeLimitState(unsupported);
+              }
             }
           } else {
+            m_consecutiveTimeouts = 0U;
             applyChargeLimitState(decodeChargeLimitProperties(properties, m_chargeLimit));
           }
 

@@ -19,9 +19,9 @@ public:
   static constexpr bool kChargeLimitSupported = true;
 
   explicit FreebsdPowerProfilesImpl(SystemBus& bus);
-  ~FreebsdPowerProfilesImpl();
+  ~FreebsdPowerProfilesImpl() override;
 
-  void refresh();
+  void refresh() override;
 
   const PowerChargeLimitState& chargeLimit() const noexcept { return m_chargeLimit; }
   [[nodiscard]] bool setChargeEndThreshold(std::uint32_t percent);
@@ -31,12 +31,16 @@ public:
   );
 
 private:
+  static constexpr unsigned kMaxConsecutiveTimeouts = 2U;
+
   void refreshChargeLimit();
   void applyChargeLimitState(PowerChargeLimitState next);
 
-  std::unique_ptr<sdbus::IProxy> m_chargeLimitProxy;
+  // Declared before m_chargeLimitProxy so the token outlives proxy teardown.
   std::shared_ptr<int> m_chargeLimitLifetimeToken = std::make_shared<int>(0);
+  std::unique_ptr<sdbus::IProxy> m_chargeLimitProxy;
   PowerChargeLimitState m_chargeLimit;
   bool m_chargeLimitRefreshInFlight = false;
   bool m_chargeLimitRefreshQueued = false;
+  unsigned m_consecutiveTimeouts = 0U;
 };
