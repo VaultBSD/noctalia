@@ -11,11 +11,13 @@ freebsd_platform_sources = files(
   'freebsd_oss_audio_impl.cpp',
   'freebsd_oss_sound_output.cpp',
   'freebsd_power_profiles_impl.cpp',
+  'freebsd_session_power.cpp',
 )
 freebsd_platform_tests = [
   'freebsd_backlight',
   'freebsd_network',
   'freebsd_oss_audio',
+  'freebsd_session_power',
   'platform_service',
 ]
 
