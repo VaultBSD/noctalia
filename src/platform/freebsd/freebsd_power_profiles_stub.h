@@ -2,6 +2,7 @@
 
 #include "dbus/power/power_profiles_types.h"
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <string_view>

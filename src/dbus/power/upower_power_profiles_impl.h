@@ -2,6 +2,7 @@
 
 #include "dbus/power/power_profiles_types.h"
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -25,10 +26,10 @@ public:
   static constexpr bool kChargeLimitSupported = false;
 
   explicit UpowerPowerProfilesImpl(SystemBus& bus);
-  ~UpowerPowerProfilesImpl();
+  virtual ~UpowerPowerProfilesImpl();
 
   void setChangeCallback(ChangeCallback callback);
-  void refresh();
+  virtual void refresh();
 
   bool hasStateSnapshot() const noexcept { return m_hasStateSnapshot; }
   const PowerProfilesState& state() const noexcept { return m_state; }

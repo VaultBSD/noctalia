@@ -4,6 +4,7 @@
 #include "dbus/upower/upower_service.h"
 #include "i18n/i18n.h"
 #include "render/core/renderer.h"
+#include "shell/panel/panel_manager.h"
 #include "time/time_format.h"
 #include "ui/builders.h"
 #include "ui/controls/slider.h"
@@ -216,6 +217,7 @@ void PowerTab::buildChargingCard(Flex& root, float scale) {
                 .fontSize = Style::fontSizeBody * scale,
                 .fontWeight = FontWeight::Bold,
                 .color = colorSpecFromRole(ColorRole::Primary),
+                .minWidth = Style::controlHeightLg * scale,
             })
         )
     );
@@ -266,6 +268,7 @@ void PowerTab::buildChargingCard(Flex& root, float scale) {
                 [this] {
                   if (m_pendingChargeLimit.has_value()) {
                     scheduleChargeLimitAutoSave();
+                    PanelManager::instance().refresh();
                   }
                 },
         })
@@ -517,6 +520,8 @@ void PowerTab::buildPeripheralsCard(Flex& root, float scale) {
 }
 
 void PowerTab::onClose() {
+  m_chargeLimitSaveTimer.stop();
+  m_pendingChargeLimit.reset();
   m_root = nullptr;
   m_scroll = nullptr;
   m_emptyState = nullptr;
@@ -807,11 +812,16 @@ void PowerTab::commitPendingChargeLimit() {
     return;
   }
 
-  (void)m_powerProfiles->setChargeEndThreshold(target);
+  const bool dispatched = m_powerProfiles->setChargeEndThreshold(target);
   if (m_chargeLimitStatusLabel != nullptr) {
-    m_chargeLimitStatusLabel->setText(i18n::tr("control-center.power.charging.limit-saving"));
-    m_chargeLimitStatusLabel->setVisible(true);
+    if (dispatched) {
+      m_chargeLimitStatusLabel->setText(i18n::tr("control-center.power.charging.limit-saving"));
+      m_chargeLimitStatusLabel->setVisible(true);
+    } else {
+      m_chargeLimitStatusLabel->setVisible(cl.requestPending);
+    }
   }
+  PanelManager::instance().refresh();
 }
 
 bool PowerTab::syncChargeLimitSlider() {
@@ -838,13 +848,17 @@ bool PowerTab::syncChargeLimitSlider() {
   const auto& cl = m_powerProfiles->chargeLimit();
   m_chargeLimitSliderSection->setVisible(true);
   m_chargeLimitSlider->setEnabled(!cl.requestPending);
-  m_chargeLimitSlider->setRange(static_cast<double>(cl.minEndThreshold), static_cast<double>(cl.maxEndThreshold));
 
   if (!m_chargeLimitSlider->dragging()) {
+    const auto minBound = static_cast<double>(cl.minEndThreshold);
+    const auto maxBound = static_cast<double>(cl.maxEndThreshold);
     const std::uint32_t displayPercent = m_pendingChargeLimit.has_value()
         ? std::clamp(*m_pendingChargeLimit, cl.minEndThreshold, cl.maxEndThreshold)
         : std::clamp(cl.endThreshold, cl.minEndThreshold, cl.maxEndThreshold);
     m_syncingChargeLimitSlider = true;
+    if (m_chargeLimitSlider->minValue() != minBound || m_chargeLimitSlider->maxValue() != maxBound) {
+      m_chargeLimitSlider->setRange(minBound, maxBound);
+    }
     m_chargeLimitSlider->setValue(static_cast<double>(displayPercent));
     m_syncingChargeLimitSlider = false;
     if (m_chargeLimitValueLabel != nullptr) {

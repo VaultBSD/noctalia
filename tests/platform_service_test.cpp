@@ -183,7 +183,14 @@ int main() {
     invalidRange.emplace("Supported", sdbus::Variant{true});
     invalidRange.emplace("MinEndThreshold", sdbus::Variant{std::uint32_t{90}});
     invalidRange.emplace("MaxEndThreshold", sdbus::Variant{std::uint32_t{60}});
+    invalidRange.emplace("EndThreshold", sdbus::Variant{std::uint32_t{80}});
     TEST_CHECK(!FreebsdPowerProfilesImpl::decodeChargeLimitProperties(invalidRange, prev).supported);
+
+    std::map<std::string, sdbus::Variant> missingEnd;
+    missingEnd.emplace("Supported", sdbus::Variant{true});
+    missingEnd.emplace("MinEndThreshold", sdbus::Variant{std::uint32_t{40}});
+    missingEnd.emplace("MaxEndThreshold", sdbus::Variant{std::uint32_t{100}});
+    TEST_CHECK(!FreebsdPowerProfilesImpl::decodeChargeLimitProperties(missingEnd, prev).supported);
 
     std::map<std::string, sdbus::Variant> validProps;
     validProps.emplace("Supported", sdbus::Variant{true});
@@ -197,6 +204,13 @@ int main() {
     TEST_CHECK(decoded.endThreshold == 80U);
     TEST_CHECK(decoded.requestPending);
     TEST_CHECK(decoded.operationError == PowerChargeLimitError::Failed);
+
+    PowerChargeLimitState externalPrev;
+    externalPrev.endThreshold = 90U;
+    externalPrev.requestPending = false;
+    externalPrev.operationError = PowerChargeLimitError::Failed;
+    const auto externalCleared = FreebsdPowerProfilesImpl::decodeChargeLimitProperties(validProps, externalPrev);
+    TEST_CHECK(externalCleared.operationError == PowerChargeLimitError::None);
   }
 
   return 0;
