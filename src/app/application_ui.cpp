@@ -422,6 +422,26 @@ void Application::initLockScreenAndSession() {
   sessionActionHooks.onShutdown = [this] { return m_hookManager.fireBlocking(HookKind::ShuttingDown); };
   sessionActionHooks.onBeforePlainSuspend = [this] { m_skipLockOnNextSleep = true; };
   sessionActionHooks.onPlainSuspendAborted = [this] { m_skipLockOnNextSleep = false; };
+#ifdef __FreeBSD__
+  sessionActionHooks.onPowerTransitionStarted = [this](std::string_view /*action*/) {
+    const std::uint64_t generation = m_powerDimGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
+    DeferredCall::callLater([this, generation] {
+      if (m_powerDimGeneration.load(std::memory_order_relaxed) != generation) {
+        return;
+      }
+      m_powerDimOverlay.show();
+    });
+  };
+  sessionActionHooks.onPowerTransitionFailed = [this] {
+    const std::uint64_t generation = m_powerDimGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
+    DeferredCall::callLater([this, generation] {
+      if (m_powerDimGeneration.load(std::memory_order_relaxed) != generation) {
+        return;
+      }
+      m_powerDimOverlay.hide();
+    });
+  };
+#endif
   m_sessionActionRunner.setHooks(std::move(sessionActionHooks));
   m_sessionActionRunner.setPowerConfig(m_configService.config().shell.session.power);
   m_configService.addReloadCallback(
@@ -431,6 +451,11 @@ void Application::initLockScreenAndSession() {
 
 void Application::initInputDispatch() {
   m_wayland.setPointerEventCallback([this](const PointerEvent& event) {
+#ifdef __FreeBSD__
+    if (m_powerDimOverlay.isActive()) {
+      return;
+    }
+#endif
     if (m_lockScreen.isActive()) {
       m_lockScreen.onPointerEvent(event);
       return;
@@ -506,6 +531,11 @@ void Application::initInputDispatch() {
     m_desktopWidgetsController.onKeyboardModifiers(modifiers);
   });
   m_wayland.setKeyboardEventCallback([this](const KeyboardEvent& event) {
+#ifdef __FreeBSD__
+    if (m_powerDimOverlay.isActive()) {
+      return;
+    }
+#endif
     if (m_lockScreen.isActive()) {
       m_lockScreen.onKeyboardEvent(event);
       return;
@@ -828,6 +858,9 @@ void Application::initNotificationAndOsd() {
       }
   );
   m_idleGraceOverlay.initialize(m_wayland, &m_renderContext);
+#ifdef __FreeBSD__
+  m_powerDimOverlay.initialize(m_wayland, &m_renderContext);
+#endif
   m_pluginIdleWatches.initialize(m_wayland);
   m_wayland.extension<ShellGlobals>().setIdleCapabilitiesReadyCallback([this] {
     m_idleManager.reload(m_configService.config().idle);

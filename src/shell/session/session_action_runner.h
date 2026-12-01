@@ -16,6 +16,12 @@ struct SessionActionHooks {
   // Armed before Noctalia-initiated suspend so PrepareForSleep can skip lock-before-sleep.
   std::function<void()> onBeforePlainSuspend;
   std::function<void()> onPlainSuspendAborted;
+#ifdef __FreeBSD__
+  // Shown while a reboot/shutdown request is in flight so the user gets immediate
+  // visual feedback and input is blocked; cleared if the power request fails.
+  std::function<void(std::string_view action)> onPowerTransitionStarted;
+  std::function<void()> onPowerTransitionFailed;
+#endif
 };
 
 class SessionActionRunner {
