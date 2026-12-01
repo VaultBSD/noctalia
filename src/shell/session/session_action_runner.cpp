@@ -7,6 +7,9 @@
 #include "i18n/i18n.h"
 #include "notification/notifications.h"
 #include "shell/lockscreen/lock_screen.h"
+#ifdef __FreeBSD__
+#include "platform/freebsd/freebsd_session_power.h"
+#endif
 #include "system/process.h"
 #include "util/string_utils.h"
 
@@ -71,10 +74,6 @@ namespace {
 
   const std::vector<std::vector<std::string>>& suspendCommandVariants() {
     static const std::vector<std::vector<std::string>> variants = {
-#ifdef __FreeBSD__
-        {"acpiconf", "-s", "3"}, {"zzz"}, {"pkexec", "acpiconf", "-s", "3"}, {"sudo", "-n", "acpiconf", "-s", "3"},
-        {"sudo", "-n", "zzz"},
-#else
         {"systemctl", "suspend"},
         {"loginctl", "suspend"},
         {"pm-suspend"},
@@ -86,23 +85,14 @@ namespace {
         {"sudo", "-n", "pm-suspend"},
         {"sudo", "-n", "zzz"},
         {"sudo", "-n", "sh", "-c", "echo mem > /sys/power/state"},
-#endif
     };
     return variants;
   }
 
   const std::vector<std::vector<std::string>>& rebootCommandVariants() {
     static const std::vector<std::vector<std::string>> variants = {
-#ifdef __FreeBSD__
-        {"shutdown", "-r", "now"},
-        {"reboot"},
-        {"/sbin/reboot"},
-        {"pkexec", "shutdown", "-r", "now"},
-        {"sudo", "-n", "shutdown", "-r", "now"},
-#else
         {"systemctl", "reboot"}, {"loginctl", "reboot"}, {"reboot"},         {"/sbin/reboot"},
         {"/usr/sbin/reboot"},    {"pkexec", "reboot"},   {"run0", "reboot"}, {"sudo", "-n", "reboot"},
-#endif
     };
     return variants;
   }
@@ -116,16 +106,8 @@ namespace {
 
   const std::vector<std::vector<std::string>>& shutdownCommandVariants() {
     static const std::vector<std::vector<std::string>> variants = {
-#ifdef __FreeBSD__
-        {"shutdown", "-p", "now"},
-        {"poweroff"},
-        {"/sbin/poweroff"},
-        {"pkexec", "shutdown", "-p", "now"},
-        {"sudo", "-n", "shutdown", "-p", "now"},
-#else
         {"systemctl", "poweroff"}, {"loginctl", "poweroff"}, {"poweroff"},         {"/sbin/poweroff"},
         {"/usr/sbin/poweroff"},    {"pkexec", "poweroff"},   {"run0", "poweroff"}, {"sudo", "-n", "poweroff"},
-#endif
     };
     return variants;
   }
@@ -211,6 +193,12 @@ namespace {
     if (commandOverride.has_value()) {
       return runPowerOverride(action, *commandOverride, mode);
     }
+#ifdef __FreeBSD__
+    if (const auto freebsdAction = noctalia::platform::freebsd::powerActionFromName(action);
+        freebsdAction.has_value()) {
+      return noctalia::platform::freebsd::executePowerAction(*freebsdAction);
+    }
+#endif
     return runResolvedPowerCommand(action, variants, cacheIdx, mode);
   }
 
