@@ -1972,14 +1972,14 @@ SystemMonitorService::readGpuVramData(NvidiaDisplayDeviceState nvidiaDisplayStat
 std::optional<std::unordered_map<std::string, SystemMonitorService::NetIfaceBytes>>
 SystemMonitorService::readNetBytes() {
 #ifdef __FreeBSD__
-  const auto raw = noctalia::platform::freebsd::readNetBytes();
+  auto raw = noctalia::platform::freebsd::readNetBytes();
   if (!raw.has_value()) {
     return std::nullopt;
   }
   std::unordered_map<std::string, NetIfaceBytes> result;
   result.reserve(raw->size());
-  for (const auto& [iface, counters] : *raw) {
-    result.emplace(iface, NetIfaceBytes{counters.first, counters.second});
+  for (auto& sample : *raw) {
+    result.insert_or_assign(std::move(sample.name), NetIfaceBytes{sample.rxBytes, sample.txBytes});
   }
   return result;
 #else

@@ -116,15 +116,6 @@ void PixelStreamClient::connect() {
     return;
   }
 #else
-#ifdef __FreeBSD__
-  uid_t peerUid = 0;
-  gid_t peerGid = 0;
-  if (::getpeereid(fd, &peerUid, &peerGid) != 0 || peerUid != ::geteuid()) {
-    kLog.warn("refusing '{}': companion runs as another user", m_path);
-    ::close(fd);
-    return;
-  }
-#else
   ucred peer{};
   socklen_t size = sizeof(peer);
   if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) != 0 || peer.uid != ::geteuid()) {
@@ -132,7 +123,6 @@ void PixelStreamClient::connect() {
     ::close(fd);
     return;
   }
-#endif
 #endif
   m_fd = fd;
   if (send(HelloMessage, kProtocolVersion) && send(RequestMessage, 0)) {

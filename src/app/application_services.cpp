@@ -18,7 +18,6 @@
 #include "dbus/mpris/mpris_service.h"
 #include "dbus/network/inetwork_service.h"
 #include "dbus/network/iwd_secret_agent.h"
-#include "dbus/network/iwd_service.h"
 #include "dbus/network/network_secret_agent.h"
 #include "dbus/network/network_service_factory.h"
 #include "dbus/notification/kde_notification_client.h"
