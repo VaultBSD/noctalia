@@ -9,12 +9,15 @@
 #include "pipewire/pipewire_service.h"
 #include "pipewire/sound_player.h"
 #include "platform/freebsd/freebsd_accounts_impl.h"
+#include "platform/freebsd/freebsd_power_profiles_impl.h"
 #include "tests/test_check.h"
 
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
+#include <sdbus-c++/Types.h>
 #include <string>
 #include <unistd.h>
 
@@ -144,6 +147,7 @@ int main() {
   static_assert(noctalia::platform::SoundOutputBackend<NOCTALIA_SOUND_OUTPUT_IMPL>);
   static_assert(!BluetoothService::kSupported);
   static_assert(PowerProfilesService::kSupported);
+  static_assert(PowerProfilesService::kChargeLimitSupported);
   static_assert(!LogindService::kSupported);
   static_assert(!ModemManagerService::kSupported);
 #else
@@ -154,9 +158,46 @@ int main() {
   static_assert(noctalia::platform::SoundOutputBackend<NOCTALIA_SOUND_OUTPUT_IMPL>);
   static_assert(BluetoothService::kSupported);
   static_assert(PowerProfilesService::kSupported);
+  static_assert(!PowerProfilesService::kChargeLimitSupported);
   static_assert(LogindService::kSupported);
   static_assert(ModemManagerService::kSupported);
 #endif
+
+  static_assert(noctalia::platform::PowerProfilesBackend<UpowerPowerProfilesImpl>);
+  static_assert(noctalia::platform::PowerProfilesBackend<FreebsdPowerProfilesImpl>);
+  static_assert(noctalia::platform::PowerProfilesBackend<FreebsdPowerProfilesStubImpl>);
+  static_assert(!UpowerPowerProfilesImpl::kChargeLimitSupported);
+  static_assert(FreebsdPowerProfilesImpl::kChargeLimitSupported);
+
+  {
+    PowerChargeLimitState prev;
+    prev.requestPending = true;
+    prev.operationError = PowerChargeLimitError::Failed;
+
+    std::map<std::string, sdbus::Variant> emptyProps;
+    const auto unsupported = FreebsdPowerProfilesImpl::decodeChargeLimitProperties(emptyProps, prev);
+    TEST_CHECK(!unsupported.supported);
+    TEST_CHECK(unsupported.operationError == PowerChargeLimitError::None);
+
+    std::map<std::string, sdbus::Variant> invalidRange;
+    invalidRange.emplace("Supported", sdbus::Variant{true});
+    invalidRange.emplace("MinEndThreshold", sdbus::Variant{std::uint32_t{90}});
+    invalidRange.emplace("MaxEndThreshold", sdbus::Variant{std::uint32_t{60}});
+    TEST_CHECK(!FreebsdPowerProfilesImpl::decodeChargeLimitProperties(invalidRange, prev).supported);
+
+    std::map<std::string, sdbus::Variant> validProps;
+    validProps.emplace("Supported", sdbus::Variant{true});
+    validProps.emplace("MinEndThreshold", sdbus::Variant{std::uint32_t{40}});
+    validProps.emplace("MaxEndThreshold", sdbus::Variant{std::uint32_t{100}});
+    validProps.emplace("EndThreshold", sdbus::Variant{std::uint32_t{80}});
+    const auto decoded = FreebsdPowerProfilesImpl::decodeChargeLimitProperties(validProps, prev);
+    TEST_CHECK(decoded.supported);
+    TEST_CHECK(decoded.minEndThreshold == 40U);
+    TEST_CHECK(decoded.maxEndThreshold == 100U);
+    TEST_CHECK(decoded.endThreshold == 80U);
+    TEST_CHECK(decoded.requestPending);
+    TEST_CHECK(decoded.operationError == PowerChargeLimitError::Failed);
+  }
 
   return 0;
 }

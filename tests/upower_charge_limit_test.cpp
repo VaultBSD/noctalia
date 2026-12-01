@@ -45,6 +45,10 @@ public:
   }
 
   static bool visible(const UPowerChargeLimitState& state) { return PowerTab::shouldShowChargeLimit(state); }
+
+  static bool sliderVisible(bool supported, bool onAc) {
+    return PowerTab::shouldShowChargeLimitSlider(supported, onAc);
+  }
 };
 
 namespace {
@@ -286,6 +290,11 @@ int main() {
   state.methodAvailable = false;
   TEST_CHECK(PowerTabTestAccess::mode(state) == Mode::ExternallyManaged);
   TEST_CHECK(PowerTabTestAccess::control(state) == std::tuple(true, true, false));
+
+  TEST_CHECK(PowerTabTestAccess::sliderVisible(true, true));
+  TEST_CHECK(!PowerTabTestAccess::sliderVisible(true, false));
+  TEST_CHECK(!PowerTabTestAccess::sliderVisible(false, true));
+  TEST_CHECK(!PowerTabTestAccess::sliderVisible(false, false));
 
   return 0;
 }

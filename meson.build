@@ -587,6 +587,7 @@ _noctalia_sources = files(
   'src/platform/freebsd/freebsd_network_service.cpp',
   'src/platform/freebsd/freebsd_oss_audio_impl.cpp',
   'src/platform/freebsd/freebsd_oss_sound_output.cpp',
+  'src/platform/freebsd/freebsd_power_profiles_impl.cpp',
   'src/scripting/luau_host.cpp',
   'src/scripting/plugin_catalog.cpp',
   'src/scripting/plugin_file_cache.cpp',

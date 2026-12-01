@@ -494,11 +494,15 @@ void ControlCenterPanel::onClose() {
 }
 
 bool ControlCenterPanel::deferExternalRefresh() const {
-  if (m_activeTab != TabId::Audio) {
-    return false;
+  if (m_activeTab == TabId::Audio) {
+    const auto* audioTab = dynamic_cast<const AudioTab*>(m_tabs[tabIndex(TabId::Audio)].get());
+    return audioTab != nullptr && audioTab->dragging();
   }
-  const auto* audioTab = dynamic_cast<const AudioTab*>(m_tabs[tabIndex(TabId::Audio)].get());
-  return audioTab != nullptr && audioTab->dragging();
+  if (m_activeTab == TabId::Power) {
+    const auto* powerTab = dynamic_cast<const PowerTab*>(m_tabs[tabIndex(TabId::Power)].get());
+    return powerTab != nullptr && powerTab->dragging();
+  }
+  return false;
 }
 
 bool ControlCenterPanel::deferPointerRelayout() const { return deferExternalRefresh(); }

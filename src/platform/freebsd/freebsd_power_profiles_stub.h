@@ -16,6 +16,7 @@ public:
   using StateFeedbackCallback = std::function<void(std::string_view profile)>;
 
   static constexpr bool kSupported = false;
+  static constexpr bool kChargeLimitSupported = false;
 
   explicit FreebsdPowerProfilesStubImpl(SystemBus& /*bus*/) {}
 
@@ -26,12 +27,15 @@ public:
   const PowerProfilesState& state() const noexcept { return m_state; }
   const std::string& activeProfile() const noexcept { return m_state.activeProfile; }
   const std::vector<std::string>& profiles() const noexcept { return m_state.profiles; }
+  const PowerChargeLimitState& chargeLimit() const noexcept { return m_chargeLimit; }
 
   [[nodiscard]] bool setActiveProfile(std::string_view /*profile*/) { return false; }
   [[nodiscard]] bool cycleActiveProfile(int /*direction*/ = 1) { return false; }
+  [[nodiscard]] bool setChargeEndThreshold(std::uint32_t /*percent*/) { return false; }
 
   void registerIpc(IpcService& /*ipc*/, const StateFeedbackCallback& /*stateFeedback*/ = {}) {}
 
 private:
   PowerProfilesState m_state;
+  PowerChargeLimitState m_chargeLimit;
 };
