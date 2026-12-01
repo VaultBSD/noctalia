@@ -233,13 +233,37 @@ namespace {
     }).detach();
   }
 
-  void runShellCommand(std::function<bool()> hook, std::string command, std::string_view actionName) {
-    std::thread([hook = std::move(hook), command = std::move(command), actionName = std::string(actionName)] mutable {
+  void runShellCommand(
+      std::function<bool()> hook, std::string command, std::string_view actionName
+#ifdef __FreeBSD__
+      ,
+      std::function<void(std::string_view)> onPowerTransitionStarted = {},
+      std::function<void()> onPowerTransitionFailed = {}
+#endif
+  ) {
+    std::thread([hook = std::move(hook), command = std::move(command), actionName = std::string(actionName)
+#ifdef __FreeBSD__
+                                                                           ,
+                 onPowerTransitionStarted = std::move(onPowerTransitionStarted),
+                 onPowerTransitionFailed = std::move(onPowerTransitionFailed)
+#endif
+    ] mutable {
+#ifdef __FreeBSD__
+      const bool trackPowerTransition = actionName == "reboot" || actionName == "shutdown";
+      if (trackPowerTransition && onPowerTransitionStarted) {
+        onPowerTransitionStarted(actionName);
+      }
+#endif
       if (hook && !hook()) {
         kLog.warn("{}: a configured hook failed, continuing", actionName);
       }
       if (!process::runAsync(command)) {
         kLog.warn("{}: command failed", actionName);
+#ifdef __FreeBSD__
+        if (trackPowerTransition && onPowerTransitionFailed) {
+          onPowerTransitionFailed();
+        }
+#endif
       }
     }).detach();
   }
@@ -264,7 +288,13 @@ void SessionActionRunner::setPowerConfig(const ShellSessionConfig::ShellSessionP
 
 void SessionActionRunner::invoke(const SessionPanelActionConfig& cfg) const {
   if (cfg.command.has_value() && !StringUtils::trim(*cfg.command).empty()) {
-    runShellCommand(hookFor(cfg.action), StringUtils::trim(*cfg.command), cfg.action);
+    runShellCommand(
+        hookFor(cfg.action), StringUtils::trim(*cfg.command), cfg.action
+#ifdef __FreeBSD__
+        ,
+        m_hooks.onPowerTransitionStarted, m_hooks.onPowerTransitionFailed
+#endif
+    );
     return;
   }
 
@@ -345,10 +375,21 @@ bool SessionActionRunner::requestSuspendDetached() const {
 
 bool SessionActionRunner::requestRebootDetached() const {
   logActionContext("reboot");
+#ifdef __FreeBSD__
+  if (m_hooks.onPowerTransitionStarted) {
+    m_hooks.onPowerTransitionStarted("reboot");
+  }
+#endif
   std::scoped_lock lock(m_powerMutex);
-  return runPowerActionResolved(
+  const bool started = runPowerActionResolved(
       "reboot", m_rebootCommandOverride, rebootCommandVariants(), m_cachedRebootAutoStartIdx, PowerLaunchMode::Detached
   );
+#ifdef __FreeBSD__
+  if (!started && m_hooks.onPowerTransitionFailed) {
+    m_hooks.onPowerTransitionFailed();
+  }
+#endif
+  return started;
 }
 
 bool SessionActionRunner::requestRebootUefiDetached() const {
@@ -362,11 +403,22 @@ bool SessionActionRunner::requestRebootUefiDetached() const {
 
 bool SessionActionRunner::requestShutdownDetached() const {
   logActionContext("shutdown");
+#ifdef __FreeBSD__
+  if (m_hooks.onPowerTransitionStarted) {
+    m_hooks.onPowerTransitionStarted("shutdown");
+  }
+#endif
   std::scoped_lock lock(m_powerMutex);
-  return runPowerActionResolved(
+  const bool started = runPowerActionResolved(
       "shutdown", m_shutdownCommandOverride, shutdownCommandVariants(), m_cachedShutdownAutoStartIdx,
       PowerLaunchMode::Detached
   );
+#ifdef __FreeBSD__
+  if (!started && m_hooks.onPowerTransitionFailed) {
+    m_hooks.onPowerTransitionFailed();
+  }
+#endif
+  return started;
 }
 
 bool SessionActionRunner::lockThenSuspendDetached() const {

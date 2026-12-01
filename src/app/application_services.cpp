@@ -925,6 +925,9 @@ void Application::reconcileOutputSurfaces() {
   m_osdOverlay.onOutputChange();
   m_windowSwitcher.onOutputChange();
   m_pluginLayerHost.onOutputChange();
+#ifdef __FreeBSD__
+  m_powerDimOverlay.onOutputChange();
+#endif
 }
 
 void Application::initWaylandCallbacks() {

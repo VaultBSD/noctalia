@@ -101,6 +101,9 @@
 #include "wayland/key_repeat_poll_source.h"
 #include "wayland/text_input_service.h"
 #include "wayland/wayland_connection.h"
+#ifdef __FreeBSD__
+#include "platform/freebsd/freebsd_power_dim_overlay.h"
+#endif
 
 #include <atomic>
 #include <cstdint>
@@ -403,6 +406,10 @@ private:
   KeyboardLayoutOsd m_keyboardLayoutOsd;
   PrivacyOsd m_privacyOsd;
   OsdOverlay m_osdOverlay;
+#ifdef __FreeBSD__
+  noctalia::platform::freebsd::PowerDimOverlay m_powerDimOverlay;
+  std::atomic<std::uint64_t> m_powerDimGeneration{0};
+#endif
   HotCorners m_hotCorners{this};
   ScreenCorners m_screenCorners;
   TrayMenu m_trayMenu;

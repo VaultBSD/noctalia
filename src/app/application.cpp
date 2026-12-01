@@ -142,6 +142,10 @@ Application::Application()
 Application::~Application() {
   m_compositorPlatform.setOutputPowerChangeCallback({});
   ++m_outputPowerRequestGeneration;
+#ifdef __FreeBSD__
+  m_powerDimGeneration.fetch_add(1, std::memory_order_relaxed);
+  m_powerDimOverlay.hide();
+#endif
   m_lockScreen.cancelOutputPowerOff();
   ColorPickerDialog::setPresenter(nullptr);
   GlyphPickerDialog::setPresenter(nullptr);
