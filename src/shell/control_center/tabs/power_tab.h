@@ -1,10 +1,9 @@
 #pragma once
 
-#include "core/timer_manager.h"
+#include "platform/freebsd/charge_limit_section.h"
 #include "shell/control_center/tab.h"
 
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -15,7 +14,6 @@ class ProgressBar;
 class Renderer;
 class ScrollView;
 class Segmented;
-class Slider;
 class Toggle;
 class UPowerService;
 class PowerProfilesService;
@@ -66,9 +64,6 @@ private:
 
   void syncBatteryStatus();
   void rebuildChargeLimits();
-  bool syncChargeLimitSlider();
-  void scheduleChargeLimitAutoSave();
-  void commitPendingChargeLimit();
   void syncPowerProfiles();
   void syncBatteryHealth();
   void rebuildPeripherals();
@@ -108,14 +103,7 @@ private:
   };
   std::vector<ChargeLimitRow> m_chargeLimitRows;
   std::string m_lastChargeLimitKey;
-  Flex* m_chargeLimitSliderSection = nullptr;
-  Label* m_chargeLimitValueLabel = nullptr;
-  Slider* m_chargeLimitSlider = nullptr;
-  Label* m_chargeLimitStatusLabel = nullptr;
-  Label* m_chargeLimitErrorLabel = nullptr;
-  Timer m_chargeLimitSaveTimer;
-  std::optional<std::uint32_t> m_pendingChargeLimit;
-  bool m_syncingChargeLimitSlider = false;
+  noctalia::platform::freebsd::ChargeLimitSection m_chargeLimitSection;
 
   // Power profiles
   Flex* m_profilesCard = nullptr;

@@ -581,6 +581,7 @@ _noctalia_sources = files(
   'src/pipewire/pipewire_spectrum.cpp',
   'src/pipewire/pipewire_sound_output.cpp',
   'src/pipewire/sound_player.cpp',
+  'src/platform/freebsd/charge_limit_section.cpp',
   'src/platform/freebsd/freebsd_accounts_impl.cpp',
   'src/platform/freebsd/freebsd_backlight_backend.cpp',
   'src/platform/freebsd/freebsd_network_factory.cpp',
