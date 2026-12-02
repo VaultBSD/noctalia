@@ -446,7 +446,7 @@ void Application::initLockScreenAndSession() {
     }
     const auto overlayAction = actionForName(action);
     const std::uint64_t generation = powerDimState->generation.fetch_add(1, std::memory_order_relaxed) + 1;
-    DeferredCall::callLater([this, powerDimState, generation, overlayAction, proceed = std::move(proceed)]() mutable {
+    DeferredCall::callLater([this, powerDimState, generation, overlayAction, proceed = std::move(proceed)] mutable {
       if (!powerDimState->alive.load(std::memory_order_acquire)
           || powerDimState->generation.load(std::memory_order_relaxed) != generation) {
         return;
