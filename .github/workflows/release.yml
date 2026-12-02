@@ -95,3 +95,20 @@ jobs:
             extra_args+=(--prerelease)
           fi
           gh release create "$RELEASE_TAG" --verify-tag "${extra_args[@]}" --notes-file release_notes.md "${assets[@]}"
+
+      - name: Trigger VaultBSD/noctalia-shell release sync
+        if: github.repository == 'VaultBSD/noctalia'
+        env:
+          GH_TOKEN: ${{ secrets.NOCTALIA_SHELL_DISPATCH_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::error::Missing NOCTALIA_SHELL_DISPATCH_TOKEN secret (Fine-grained PAT with Actions: Read and write + Contents: Read-only on VaultBSD/noctalia-shell)" >&2
+            exit 1
+          fi
+
+          gh api repos/VaultBSD/noctalia-shell/actions/workflows/release.yml/dispatches \
+            -f ref=main \
+            -f inputs[channel]=release \
+            -f "inputs[noctalia_ref]=${RELEASE_TAG}"
