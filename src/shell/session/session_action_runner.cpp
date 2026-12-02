@@ -473,10 +473,15 @@ void SessionActionRunner::invoke(const SessionPanelActionConfig& cfg) const {
     return;
   }
   if (cfg.action == "reboot") {
-    runPowerAction(
-        hooksCopy.onReboot,
-        [state = m_powerState] { return executePowerActionWithState(state, PowerActionKind::Reboot); }, "reboot"
-    );
+    auto proceed = [state = m_powerState, hook = std::move(hooksCopy.onReboot)]() mutable {
+      runPowerAction(hook, [state] { return executePowerActionWithState(state, PowerActionKind::Reboot); }, "reboot");
+    };
+#ifdef __FreeBSD__
+    if (hooksCopy.onPowerConfirmRequested && hooksCopy.onPowerConfirmRequested(cfg.action, proceed)) {
+      return;
+    }
+#endif
+    proceed();
     return;
   }
   if (cfg.action == "reboot_uefi") {
@@ -493,10 +498,17 @@ void SessionActionRunner::invoke(const SessionPanelActionConfig& cfg) const {
     return;
   }
   if (cfg.action == "shutdown") {
-    runPowerAction(
-        hooksCopy.onShutdown,
-        [state = m_powerState] { return executePowerActionWithState(state, PowerActionKind::Shutdown); }, "shutdown"
-    );
+    auto proceed = [state = m_powerState, hook = std::move(hooksCopy.onShutdown)]() mutable {
+      runPowerAction(
+          hook, [state] { return executePowerActionWithState(state, PowerActionKind::Shutdown); }, "shutdown"
+      );
+    };
+#ifdef __FreeBSD__
+    if (hooksCopy.onPowerConfirmRequested && hooksCopy.onPowerConfirmRequested(cfg.action, proceed)) {
+      return;
+    }
+#endif
+    proceed();
     return;
   }
   if (cfg.action == "lock") {
