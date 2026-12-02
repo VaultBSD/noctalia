@@ -25,6 +25,9 @@ namespace noctalia::platform::freebsd {
     std::function<process::RunResult(const std::vector<std::string>&, std::optional<std::chrono::milliseconds>)>
         runSync;
     std::function<bool(const std::vector<std::string>&)> runDetached;
+    /// Invoked right before launching interactive pkexec fallback so any input-blocking
+    /// overlay can dismiss and let the Polkit authentication dialog receive input.
+    std::function<void()> beforeInteractiveAuth;
   };
 
   /// Maps a session action name ("suspend", "reboot", "shutdown") to PowerAction.

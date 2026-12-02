@@ -197,10 +197,16 @@ namespace noctalia::platform::freebsd {
       return;
     }
 
+    if (inst.fadeAnimId != 0) {
+      inst.animations.cancel(inst.fadeAnimId);
+      inst.fadeAnimId = 0;
+    }
+
     const auto w = static_cast<float>(width);
     const auto h = static_cast<float>(height);
 
     inst.sceneRoot = ui::node({});
+    inst.sceneRoot->setAnimationManager(&inst.animations);
     inst.sceneRoot->setSize(w, h);
     inst.sceneRoot->setOpacity(1.0F);
     inst.surface->setSceneRoot(inst.sceneRoot.get());

@@ -3,12 +3,14 @@
 #include "tests/test_check.h"
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -74,6 +76,7 @@ namespace {
     TEST_CHECK(!freebsd_oss::sinkUnitFromNodeId(200U).has_value());
     TEST_CHECK(!freebsd_oss::sourceUnitFromNodeId(199U).has_value());
     TEST_CHECK(freebsd_oss::sourceUnitFromNodeId(203U) == std::optional<int>{3});
+    TEST_CHECK(!freebsd_oss::sourceUnitFromNodeId(300U).has_value());
   }
 
   void testOssAudioImplLifecycleAndControls() {
@@ -197,15 +200,25 @@ namespace {
     TEST_CHECK(pcm[3] == 8192);
     TEST_CHECK(pcm[4] == 24575);
 
+    const std::vector<float> nanSamples = {std::numeric_limits<float>::quiet_NaN(), 0.5F};
+    const std::vector<std::int16_t> nanPcm = freebsd_oss::convertFloatToS16Le(nanSamples, 1.0F);
+    TEST_CHECK(nanPcm.size() == 2U && nanPcm[0] == 0 && nanPcm[1] == 16384);
+
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool done = false;
     std::vector<std::int16_t> playedPcm;
     std::uint32_t playedRate = 0;
     std::uint32_t playedChannels = 0;
 
     FreebsdOssDspOps dspOps{
         .playPcm = [&](std::span<const std::int16_t> data, std::uint32_t rate, std::uint32_t ch) {
+          std::scoped_lock lock(mutex);
           playedPcm.assign(data.begin(), data.end());
           playedRate = rate;
           playedChannels = ch;
+          done = true;
+          cv.notify_one();
           return true;
         },
     };
@@ -218,9 +231,8 @@ namespace {
     {
       FreebsdOssSoundOutputImpl output(dspOps);
       output.play("test-tone", buffer, 1.0F);
-      for (int i = 0; i < 40 && playedPcm.empty(); ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-      }
+      std::unique_lock lock(mutex);
+      TEST_CHECK(cv.wait_for(lock, std::chrono::seconds(2), [&] { return done; }));
     }
 
     TEST_CHECK(playedRate == 48000U);

@@ -144,7 +144,8 @@ Application::~Application() {
   m_compositorPlatform.setOutputPowerChangeCallback({});
   ++m_outputPowerRequestGeneration;
 #ifdef __FreeBSD__
-  m_powerDimGeneration.fetch_add(1, std::memory_order_relaxed);
+  m_powerDimState->alive.store(false, std::memory_order_release);
+  m_powerDimState->generation.fetch_add(1, std::memory_order_relaxed);
   m_powerDimOverlay.hide();
 #endif
   m_lockScreen.cancelOutputPowerOff();

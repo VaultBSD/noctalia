@@ -21,6 +21,11 @@ public:
   explicit FreebsdPowerProfilesImpl(SystemBus& bus);
   ~FreebsdPowerProfilesImpl() override;
 
+  FreebsdPowerProfilesImpl(const FreebsdPowerProfilesImpl&) = delete;
+  FreebsdPowerProfilesImpl& operator=(const FreebsdPowerProfilesImpl&) = delete;
+  FreebsdPowerProfilesImpl(FreebsdPowerProfilesImpl&&) = delete;
+  FreebsdPowerProfilesImpl& operator=(FreebsdPowerProfilesImpl&&) = delete;
+
   void refresh() override;
 
   const PowerChargeLimitState& chargeLimit() const noexcept { return m_chargeLimit; }
@@ -36,9 +41,10 @@ private:
   void refreshChargeLimit();
   void applyChargeLimitState(PowerChargeLimitState next);
 
-  // Declared before m_chargeLimitProxy so the token outlives proxy teardown.
-  std::shared_ptr<int> m_chargeLimitLifetimeToken = std::make_shared<int>(0);
+  // Declare the token after m_chargeLimitProxy so proxy destruction happens before
+  // invalidating m_chargeLimitLifetimeToken in reverse-declaration teardown order.
   std::unique_ptr<sdbus::IProxy> m_chargeLimitProxy;
+  std::shared_ptr<int> m_chargeLimitLifetimeToken = std::make_shared<int>(0);
   PowerChargeLimitState m_chargeLimit;
   bool m_chargeLimitRefreshInFlight = false;
   bool m_chargeLimitRefreshQueued = false;

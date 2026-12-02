@@ -413,8 +413,12 @@ private:
   PrivacyOsd m_privacyOsd;
   OsdOverlay m_osdOverlay;
 #ifdef __FreeBSD__
+  struct PowerDimState {
+    std::atomic<std::uint64_t> generation{0};
+    std::atomic<bool> alive{true};
+  };
   noctalia::platform::freebsd::PowerDimOverlay m_powerDimOverlay;
-  std::atomic<std::uint64_t> m_powerDimGeneration{0};
+  std::shared_ptr<PowerDimState> m_powerDimState = std::make_shared<PowerDimState>();
 #endif
   HotCorners m_hotCorners{this};
   ScreenCorners m_screenCorners;

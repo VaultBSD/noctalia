@@ -14,6 +14,7 @@
 #include <format>
 #if defined(_LIBCPP_VERSION) && _LIBCPP_VERSION < 200000
 #include <locale.h>
+#include <memory>
 #ifdef __FreeBSD__
 #include <xlocale.h>
 #endif
@@ -67,6 +68,21 @@ namespace StringUtils {
     return out;
   }
 
+#if defined(_LIBCPP_VERSION) && _LIBCPP_VERSION < 200000
+  inline locale_t cNumericLocale() noexcept {
+    struct LocaleDeleter {
+      void operator()(locale_t loc) const noexcept {
+        if (loc != nullptr) {
+          ::freelocale(loc);
+        }
+      }
+    };
+    using LocalePtr = std::unique_ptr<std::remove_pointer_t<locale_t>, LocaleDeleter>;
+    static const LocalePtr cLocale(::newlocale(LC_NUMERIC_MASK, "C", nullptr));
+    return cLocale.get();
+  }
+#endif
+
   template <typename T> inline std::from_chars_result fromCharsFloat(const char* begin, const char* end, T& value) {
     static_assert(std::is_floating_point_v<T>);
 #if !defined(_LIBCPP_VERSION) || _LIBCPP_VERSION >= 200000
@@ -84,7 +100,10 @@ namespace StringUtils {
       return {cur + 1, std::errc{}};
     }
 
-    static const locale_t cLocale = ::newlocale(LC_NUMERIC_MASK, "C", nullptr);
+    const locale_t cLocale = cNumericLocale();
+    if (cLocale == nullptr) {
+      return {begin, std::errc::invalid_argument};
+    }
     const std::string buf(begin, end);
     errno = 0;
     char* endPtr = nullptr;

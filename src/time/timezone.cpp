@@ -116,6 +116,9 @@ namespace noctalia::tz {
 
     std::int64_t offsetAtUniversal(GTimeZone* tz, std::int64_t utcSec) {
       const gint iv = g_time_zone_find_interval(tz, G_TIME_TYPE_UNIVERSAL, utcSec);
+      if (iv < 0) {
+        return 0;
+      }
       return static_cast<std::int64_t>(g_time_zone_get_offset(tz, iv));
     }
 
@@ -210,6 +213,9 @@ namespace noctalia::tz {
     }
     const std::int64_t utcSec = tp.time_since_epoch().count();
     const gint iv = g_time_zone_find_interval(guard.tz, G_TIME_TYPE_UNIVERSAL, utcSec);
+    if (iv < 0) {
+      return std::nullopt;
+    }
     const gchar* abbrev = g_time_zone_get_abbreviation(guard.tz, iv);
     return ZoneInfo{
         .offset = std::chrono::seconds{g_time_zone_get_offset(guard.tz, iv)},

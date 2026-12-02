@@ -10,6 +10,7 @@
 #include "pipewire/sound_player.h"
 #include "platform/freebsd/freebsd_accounts_impl.h"
 #include "platform/freebsd/freebsd_power_profiles_impl.h"
+#include "platform/freebsd/freebsd_power_profiles_stub.h"
 #include "tests/test_check.h"
 
 #include <cstdlib>
@@ -39,6 +40,16 @@ namespace {
 
     int watchFd() const noexcept { return 42; }
     void dispatchWatch() {}
+  };
+
+  struct MutablePollableService {
+    static constexpr bool kSupported = true;
+
+    int watchFd() const noexcept { return fd; }
+    void dispatchWatch() { ++dispatches; }
+
+    int fd = -1;
+    int dispatches = 0;
   };
 
   struct NonPollableService {
@@ -104,6 +115,36 @@ int main() {
     source.addPollFds(fds);
     TEST_CHECK(fds.size() == 1);
     TEST_CHECK(fds[0].fd == 42);
+  }
+
+  {
+    // If watchFd() opens after addPollFds() ran, dispatch() must not index out of bounds or
+    // inspect another poll source's pollfd.
+    MutablePollableService svc;
+    noctalia::platform::ServicePollSource<MutablePollableService> source(svc);
+    std::vector<pollfd> fds;
+    source.addPollFds(fds);
+    TEST_CHECK(fds.empty());
+
+    svc.fd = 99;
+    source.dispatch(fds, 0);
+    TEST_CHECK(svc.dispatches == 0);
+
+    std::vector<pollfd> unrelatedFds{{.fd = 123, .events = POLLIN, .revents = POLLIN}};
+    source.dispatch(unrelatedFds, 0);
+    TEST_CHECK(svc.dispatches == 0);
+
+    fds.clear();
+    source.addPollFds(fds);
+    TEST_CHECK(fds.size() == 1);
+    TEST_CHECK(fds[0].fd == 99);
+    fds[0].revents = POLLERR;
+    source.dispatch(fds, 0);
+    TEST_CHECK(svc.dispatches == 1);
+
+    fds[0].revents = POLLHUP;
+    source.dispatch(fds, 0);
+    TEST_CHECK(svc.dispatches == 2);
   }
 
   {

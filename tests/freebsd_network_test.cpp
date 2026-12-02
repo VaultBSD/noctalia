@@ -82,6 +82,14 @@ namespace {
     TEST_CHECK(info.ipAddress == "192.168.1.126");
     TEST_CHECK(info.keyMgmt == "WPA2-PSK");
     TEST_CHECK(info.frequencyMhz == 5200U);
+
+    TEST_CHECK(
+        freebsd_network::decodeWpaSsid(R"(Cafe\x20\xe2\x98\x95\"\\_\t\n\r\e\z\)")
+        == "Cafe \xe2\x98\x95\"\\_\t\n\r\x1b\\z\\"
+    );
+    const WpaStatusInfo spacedStatus = freebsd_network::parseWpaStatus("ssid=TrailSpace \r\nwpa_state=SCANNING\n");
+    TEST_CHECK(spacedStatus.ssid == "TrailSpace ");
+    TEST_CHECK(spacedStatus.wpaState == "scanning");
   }
 
   void testParseWpaScanResults() {
@@ -89,7 +97,7 @@ namespace {
                                        "ee:03:85:36:83:98\t5200\t-68\t[WPA2-PSK-CCMP][ESS]\tskynet\n"
                                        "aa:bb:cc:dd:ee:01\t2412\t-80\t[WPA2-PSK+SAE-CCMP][ESS]\tMeshHome\n"
                                        "aa:bb:cc:dd:ee:02\t5180\t-55\t[WPA2-EAP+FT/EAP-CCMP][ESS]\tCorpNet\n"
-                                       "aa:bb:cc:dd:ee:03\t2437\t-90\t[ESS]\tCafeGuest\n"
+                                       "aa:bb:cc:dd:ee:03\t2437\t-90\t[ESS]\tCafeGuest \n"
                                        "aa:bb:cc:dd:ee:04\t2462\t-75\t[ESS]\t\n";
 
     const std::vector<AccessPointInfo> aps = freebsd_network::parseWpaScanResults(kScan);
@@ -110,7 +118,7 @@ namespace {
     TEST_CHECK(aps[2].secured);
     TEST_CHECK(aps[2].keyManagement == KeyManagement::Enterprise);
 
-    TEST_CHECK(aps[3].ssid == "CafeGuest");
+    TEST_CHECK(aps[3].ssid == "CafeGuest ");
     TEST_CHECK(aps[3].strength == 20U);
     TEST_CHECK(!aps[3].secured);
   }
@@ -178,7 +186,7 @@ namespace {
       TEST_CHECK(km == KeyManagement::Enterprise);
     }
 
-    // Vendor WPA1 IE (221) with OUI 00:50:F2:01.
+    // Vendor WPA1 IE (221) with OUI 00:50:F2:01 and PSK AKM.
     {
       const std::array<std::uint8_t, 16> wpa1 = {
           221U, 14U, 0x00U, 0x50U, 0xF2U, 0x01U, 0x01U, 0x00U, 0x00U, 0x50U, 0xF2U, 0x04U, 0x01U, 0x00U, 0x00U, 0x50U,
@@ -186,6 +194,23 @@ namespace {
       const auto [secured, km] = freebsd_network::parseRsnWpaIes(wpa1, true);
       TEST_CHECK(secured);
       TEST_CHECK(km == KeyManagement::Psk);
+    }
+
+    // Vendor WPA1 IE (221) with OUI 00:50:F2:01 and 802.1X Enterprise AKM (00:50:F2:01).
+    {
+      const std::array<std::uint8_t, 24> wpa1Ent = {
+          221U,  22U,                 // Element ID + len
+          0x00U, 0x50U, 0xF2U, 0x01U, // WPA OUI + type 1
+          0x01U, 0x00U,               // Version 1
+          0x00U, 0x50U, 0xF2U, 0x02U, // Multicast TKIP
+          0x01U, 0x00U,               // Unicast count = 1
+          0x00U, 0x50U, 0xF2U, 0x04U, // Unicast CCMP
+          0x01U, 0x00U,               // AKM count = 1
+          0x00U, 0x50U, 0xF2U, 0x01U, // AKM 802.1X
+      };
+      const auto [secured, km] = freebsd_network::parseRsnWpaIes(wpa1Ent, true);
+      TEST_CHECK(secured);
+      TEST_CHECK(km == KeyManagement::Enterprise);
     }
   }
 
@@ -380,13 +405,35 @@ namespace {
     TEST_CHECK(service.activateAccessPoint(service.accessPoints()[0]));
     TEST_CHECK(std::ranges::find(wpaCmds, "SELECT_NETWORK 0") != wpaCmds.end());
 
-    // activateAccessPoint with new PSK provisions a network via ADD_NETWORK/SET_NETWORK.
+    // activateAccessPoint with new PSK provisions a network via ADD_NETWORK/SET_NETWORK,
+    // preserves quotes/backslashes unescaped, enables all networks before SAVE_CONFIG,
+    // accepts 64-hex raw PSK unquoted, rejects too-short PSKs and Enterprise APs,
+    // and connects unsaved OWE networks cleanly.
     wpaCmds.clear();
     const AccessPointInfo newAp = makeAp("aa:bb:cc:dd:ee:01", "wlan0", "NewNet", 80U, true, KeyManagement::Sae);
-    TEST_CHECK(service.activateAccessPoint(newAp, "supersecret"));
+    TEST_CHECK(service.activateAccessPoint(newAp, R"(pass"word\1)"));
     TEST_CHECK(std::ranges::find(wpaCmds, "ADD_NETWORK") != wpaCmds.end());
     TEST_CHECK(std::ranges::find(wpaCmds, "SET_NETWORK 1 key_mgmt SAE") != wpaCmds.end());
+    TEST_CHECK(std::ranges::find(wpaCmds, R"(SET_NETWORK 1 psk "pass"word\1")") != wpaCmds.end());
     TEST_CHECK(std::ranges::find(wpaCmds, "ENABLE_NETWORK 1") != wpaCmds.end());
+    const auto enableAllIt = std::ranges::find(wpaCmds, "ENABLE_NETWORK all");
+    const auto saveCfgIt = std::ranges::find(wpaCmds, "SAVE_CONFIG");
+    TEST_CHECK(enableAllIt != wpaCmds.end() && saveCfgIt != wpaCmds.end() && enableAllIt < saveCfgIt);
+
+    wpaCmds.clear();
+    const AccessPointInfo pskAp = makeAp("aa:bb:cc:dd:ee:02", "wlan0", "HexNet", 75U, true, KeyManagement::Psk);
+    const std::string rawHexPsk(64, 'a');
+    TEST_CHECK(service.activateAccessPoint(pskAp, rawHexPsk));
+    TEST_CHECK(std::ranges::find(wpaCmds, "SET_NETWORK 1 psk " + rawHexPsk) != wpaCmds.end());
+    TEST_CHECK(!service.activateAccessPoint(pskAp, "short"));
+
+    const AccessPointInfo entAp = makeAp("aa:bb:cc:dd:ee:03", "wlan0", "CorpNet", 70U, true, KeyManagement::Enterprise);
+    TEST_CHECK(!service.activateAccessPoint(entAp, "supersecret"));
+
+    wpaCmds.clear();
+    const AccessPointInfo oweAp = makeAp("aa:bb:cc:dd:ee:04", "wlan0", "OpenOwe", 65U, true, KeyManagement::Owe);
+    TEST_CHECK(service.activateAccessPoint(oweAp));
+    TEST_CHECK(std::ranges::find(wpaCmds, "SET_NETWORK 1 key_mgmt OWE") != wpaCmds.end());
 
     // setWirelessEnabled disables then enables and invokes completion callback.
     wpaCmds.clear();

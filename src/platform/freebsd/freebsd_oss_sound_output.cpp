@@ -3,6 +3,7 @@
 #include "core/log.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -21,23 +22,42 @@ namespace {
   constexpr std::size_t kMaxPendingSounds = 4;
 
 #ifdef __FreeBSD__
+#ifdef AFMT_S16_NE
+  constexpr int kNativeS16Fmt = AFMT_S16_NE;
+#else
+  constexpr int kNativeS16Fmt = AFMT_S16_LE;
+#endif
+
+  struct ScopedDspFd {
+    int fd = -1;
+    explicit ScopedDspFd(int rawFd) noexcept : fd(rawFd) {}
+    ~ScopedDspFd() {
+      if (fd >= 0) {
+        ::close(fd);
+      }
+    }
+    ScopedDspFd(const ScopedDspFd&) = delete;
+    ScopedDspFd& operator=(const ScopedDspFd&) = delete;
+  };
+
   bool freebsdDspPlayPcm(std::span<const std::int16_t> pcm, std::uint32_t sampleRate, std::uint32_t channels) {
     if (pcm.empty() || sampleRate == 0U || channels == 0U) {
       return false;
     }
 
-    const int fd = ::open("/dev/dsp", O_WRONLY | O_CLOEXEC);
-    if (fd < 0) {
+    const ScopedDspFd dsp{::open("/dev/dsp", O_WRONLY | O_CLOEXEC)};
+    if (dsp.fd < 0) {
       return false;
     }
 
-    int fmt = AFMT_S16_LE;
+    int fmt = kNativeS16Fmt;
     int ch = static_cast<int>(channels);
     int rate = static_cast<int>(sampleRate);
-    if (::ioctl(fd, SNDCTL_DSP_SETFMT, &fmt) < 0
-        || ::ioctl(fd, SNDCTL_DSP_CHANNELS, &ch) < 0
-        || ::ioctl(fd, SNDCTL_DSP_SPEED, &rate) < 0) {
-      ::close(fd);
+    if (::ioctl(dsp.fd, SNDCTL_DSP_SETFMT, &fmt) < 0
+        || ::ioctl(dsp.fd, SNDCTL_DSP_CHANNELS, &ch) < 0
+        || ::ioctl(dsp.fd, SNDCTL_DSP_SPEED, &rate) < 0
+        || fmt != kNativeS16Fmt
+        || ch != static_cast<int>(channels)) {
       return false;
     }
 
@@ -45,16 +65,20 @@ namespace {
     std::size_t remaining = pcm.size_bytes();
     std::size_t offset = 0;
     while (remaining > 0) {
-      const ssize_t written = ::write(fd, bytes + offset, remaining);
-      if (written <= 0) {
-        ::close(fd);
+      const ssize_t written = ::write(dsp.fd, bytes + offset, remaining);
+      if (written < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        return false;
+      }
+      if (written == 0) {
         return false;
       }
       offset += static_cast<std::size_t>(written);
       remaining -= static_cast<std::size_t>(written);
     }
 
-    ::close(fd);
     return true;
   }
 #endif
@@ -65,9 +89,10 @@ namespace freebsd_oss {
 
   std::vector<std::int16_t> convertFloatToS16Le(std::span<const float> samples, float gain) {
     std::vector<std::int16_t> pcm(samples.size());
-    const float clampedGain = std::clamp(gain, 0.0F, 1.0F);
+    const float safeGain = std::isfinite(gain) ? std::clamp(gain, 0.0F, 1.0F) : 0.0F;
     for (std::size_t i = 0; i < samples.size(); ++i) {
-      const float scaled = std::clamp(samples[i] * clampedGain, -1.0F, 1.0F);
+      const float sample = std::isfinite(samples[i]) ? samples[i] : 0.0F;
+      const float scaled = std::clamp(sample * safeGain, -1.0F, 1.0F);
       pcm[i] = static_cast<std::int16_t>(std::lround(scaled * 32767.0F));
     }
     return pcm;

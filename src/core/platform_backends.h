@@ -60,6 +60,10 @@
 #define NOCTALIA_HAS_SYSFS_BACKLIGHT 0
 #endif
 
+#ifndef NOCTALIA_HAS_SYSFS_LEDS
+#define NOCTALIA_HAS_SYSFS_LEDS 0
+#endif
+
 #ifndef NOCTALIA_HAS_V4L2_CAMERA
 #define NOCTALIA_HAS_V4L2_CAMERA 0
 #endif
@@ -118,6 +122,10 @@
 #define NOCTALIA_HAS_SYSFS_BACKLIGHT 1
 #endif
 
+#ifndef NOCTALIA_HAS_SYSFS_LEDS
+#define NOCTALIA_HAS_SYSFS_LEDS 1
+#endif
+
 #ifndef NOCTALIA_HAS_V4L2_CAMERA
 #define NOCTALIA_HAS_V4L2_CAMERA 1
 #endif
@@ -133,6 +141,7 @@ namespace noctalia::platform {
   inline constexpr bool kHasLogind = NOCTALIA_HAS_LOGIND != 0;
   inline constexpr bool kHasFprintd = NOCTALIA_HAS_FPRINTD != 0;
   inline constexpr bool kHasSysfsBacklight = NOCTALIA_HAS_SYSFS_BACKLIGHT != 0;
+  inline constexpr bool kHasSysfsLeds = NOCTALIA_HAS_SYSFS_LEDS != 0;
   inline constexpr bool kHasV4l2Camera = NOCTALIA_HAS_V4L2_CAMERA != 0;
   inline constexpr bool kHasGpuTelemetry = NOCTALIA_HAS_GPU_TELEMETRY != 0;
 

@@ -144,7 +144,7 @@ void LockKeysService::discoverSysfsLeds() {
   m_sysfsReadFailures = 0;
   m_sysfsDiscovered = true;
 
-  if constexpr (!noctalia::platform::kHasSysfsBacklight) {
+  if constexpr (!noctalia::platform::kHasSysfsLeds) {
     return;
   }
 

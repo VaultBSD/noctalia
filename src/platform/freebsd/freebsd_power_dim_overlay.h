@@ -26,6 +26,8 @@ namespace noctalia::platform::freebsd {
 
     PowerDimOverlay(const PowerDimOverlay&) = delete;
     PowerDimOverlay& operator=(const PowerDimOverlay&) = delete;
+    PowerDimOverlay(PowerDimOverlay&&) = delete;
+    PowerDimOverlay& operator=(PowerDimOverlay&&) = delete;
 
     void initialize(WaylandConnection& wayland, RenderContext* renderContext);
     void onOutputChange();

@@ -14,8 +14,8 @@ namespace {
 
   constexpr Logger kLog("power");
 
-  const sdbus::ServiceName kPowerProfilesBusName{"org.freedesktop.UPower.PowerProfiles"};
-  const sdbus::ObjectPath kPowerProfilesObjectPath{"/org/freedesktop/UPower/PowerProfiles"};
+  constexpr auto kPowerProfilesBusName = "org.freedesktop.UPower.PowerProfiles";
+  constexpr auto kPowerProfilesObjectPath = "/org/freedesktop/UPower/PowerProfiles";
   constexpr auto kChargeLimitInterface = "org.vaultbsd.BsdUPower.ChargeLimit";
   constexpr auto kPropertiesInterface = "org.freedesktop.DBus.Properties";
   using VariantMap = std::map<std::string, sdbus::Variant>;
@@ -64,7 +64,9 @@ namespace {
 
 FreebsdPowerProfilesImpl::FreebsdPowerProfilesImpl(SystemBus& bus) : UpowerPowerProfilesImpl(bus) {
   // Use a separate proxy so PropertiesChanged subscription does not collide with UpowerPowerProfilesImpl::m_proxy.
-  m_chargeLimitProxy = sdbus::createProxy(systemBus().connection(), kPowerProfilesBusName, kPowerProfilesObjectPath);
+  m_chargeLimitProxy = sdbus::createProxy(
+      systemBus().connection(), sdbus::ServiceName{kPowerProfilesBusName}, sdbus::ObjectPath{kPowerProfilesObjectPath}
+  );
 
   const std::weak_ptr<int> lifetimeToken = m_chargeLimitLifetimeToken;
   m_chargeLimitProxy->uponSignal("PropertiesChanged")
@@ -88,8 +90,8 @@ FreebsdPowerProfilesImpl::FreebsdPowerProfilesImpl(SystemBus& bus) : UpowerPower
 }
 
 FreebsdPowerProfilesImpl::~FreebsdPowerProfilesImpl() {
-  m_chargeLimitProxy.reset();
   m_chargeLimitLifetimeToken.reset();
+  m_chargeLimitProxy.reset();
 }
 
 void FreebsdPowerProfilesImpl::refresh() {

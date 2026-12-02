@@ -72,6 +72,10 @@ bool FreebsdAccountsImpl::setIconFile(std::string_view filename) {
   const bool sameFile = std::filesystem::equivalent(source, dest, ec);
   ec.clear();
   if (!sameFile) {
+    if (std::filesystem::is_symlink(dest, ec)) {
+      std::filesystem::remove(dest, ec);
+    }
+    ec.clear();
     std::filesystem::copy_file(source, dest, std::filesystem::copy_options::overwrite_existing, ec);
     if (ec) {
       kLog.warn("failed to update '{}': {}", dest.string(), ec.message());

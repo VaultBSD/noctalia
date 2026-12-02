@@ -28,6 +28,11 @@ public:
   explicit UpowerPowerProfilesImpl(SystemBus& bus);
   virtual ~UpowerPowerProfilesImpl();
 
+  UpowerPowerProfilesImpl(const UpowerPowerProfilesImpl&) = delete;
+  UpowerPowerProfilesImpl& operator=(const UpowerPowerProfilesImpl&) = delete;
+  UpowerPowerProfilesImpl(UpowerPowerProfilesImpl&&) = delete;
+  UpowerPowerProfilesImpl& operator=(UpowerPowerProfilesImpl&&) = delete;
+
   void setChangeCallback(ChangeCallback callback);
   virtual void refresh();
 

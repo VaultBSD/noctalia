@@ -13,8 +13,8 @@ namespace noctalia::platform::freebsd {
     constexpr Logger kLog("session");
     constexpr std::chrono::milliseconds kSyncPowerTimeout{5000};
 
-    const sdbus::ServiceName kConsoleKitBusName{"org.freedesktop.ConsoleKit"};
-    const sdbus::ObjectPath kConsoleKitManagerPath{"/org/freedesktop/ConsoleKit/Manager"};
+    constexpr auto kConsoleKitBusName = "org.freedesktop.ConsoleKit";
+    constexpr auto kConsoleKitManagerPath = "/org/freedesktop/ConsoleKit/Manager";
     constexpr auto kConsoleKitManagerInterface = "org.freedesktop.ConsoleKit.Manager";
     constexpr auto kUnknownMethodError = "org.freedesktop.DBus.Error.UnknownMethod";
 
@@ -80,7 +80,9 @@ namespace noctalia::platform::freebsd {
       const std::string_view label = actionLabel(action);
       try {
         auto connection = sdbus::createSystemBusConnection();
-        auto proxy = sdbus::createProxy(*connection, kConsoleKitBusName, kConsoleKitManagerPath);
+        auto proxy = sdbus::createProxy(
+            *connection, sdbus::ServiceName{kConsoleKitBusName}, sdbus::ObjectPath{kConsoleKitManagerPath}
+        );
         switch (action) {
         case PowerAction::Suspend:
           invokeConsoleKitMethod(*proxy, "Suspend", nullptr);
@@ -213,6 +215,7 @@ namespace noctalia::platform::freebsd {
     }
 
     if (ops.runDetached) {
+      bool notifiedAuth = false;
       for (const auto& cmd : detachedFallbackCommands(action)) {
         if (cmd.empty() || cmd.front().empty()) {
           continue;
@@ -220,6 +223,10 @@ namespace noctalia::platform::freebsd {
         if (ops.commandExists && !ops.commandExists(cmd.front().c_str())) {
           kLog.debug("{}: {} not found", actionName, cmd.front());
           continue;
+        }
+        if (!notifiedAuth && ops.beforeInteractiveAuth) {
+          ops.beforeInteractiveAuth();
+          notifiedAuth = true;
         }
         attempted = true;
         const std::string label = commandLabel(cmd);
