@@ -1251,9 +1251,8 @@ void Application::initSystemBusServices() {
             m_screenTimeService.setSuspendPaused(true);
             m_pluginServiceHost.onSleepChanged(true);
             // The readiness hook releases the delay inhibit after the revealed lock frames are acknowledged.
-            if (m_skipLockOnNextSleep) {
+            if (m_sessionHookState->skipLockOnNextSleep.exchange(false, std::memory_order_relaxed)) {
               // Noctalia-initiated suspend: skip lock-before-sleep (plain Suspend or already locked).
-              m_skipLockOnNextSleep = false;
               m_releaseSleepDelayWhenLocked = false;
               if (m_logindService != nullptr) {
                 m_logindService->releaseSleepDelayInhibit();
@@ -1297,7 +1296,7 @@ void Application::initSystemBusServices() {
             }
             return;
           }
-          m_skipLockOnNextSleep = false;
+          m_sessionHookState->skipLockOnNextSleep.store(false, std::memory_order_relaxed);
           m_releaseSleepDelayWhenLocked = false;
           m_screenTimeService.setSuspendPaused(false);
           if (m_configService.shouldLockBeforeSuspend() && m_logindService != nullptr) {

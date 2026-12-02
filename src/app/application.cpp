@@ -135,6 +135,7 @@ Application::Application()
 }
 
 Application::~Application() {
+  m_sessionHookState->alive.store(false, std::memory_order_release);
   m_compositorPlatform.setOutputPowerChangeCallback({});
   ++m_outputPowerRequestGeneration;
   m_lockScreen.cancelOutputPowerOff();

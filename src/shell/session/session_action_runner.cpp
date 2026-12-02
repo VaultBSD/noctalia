@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -233,20 +234,154 @@ namespace {
 
 } // namespace
 
-SessionActionRunner::SessionActionRunner(CompositorPlatform& platform, LockScreen& lockScreen, SessionActionHooks hooks)
-    : m_platform(platform), m_lockScreen(lockScreen), m_hooks(std::move(hooks)) {}
+struct SessionActionRunner::PowerState {
+  explicit PowerState(SessionActionHooks initialHooks) : hooks(std::move(initialHooks)) {}
 
-void SessionActionRunner::setHooks(SessionActionHooks hooks) { m_hooks = std::move(hooks); }
+  std::mutex mutex;
+  std::mutex lifecycleMutex;
+  bool alive = true;
+  SessionActionHooks hooks;
+
+  std::uint64_t configGeneration = 0;
+  std::optional<std::string> suspendCommandOverride;
+  std::optional<std::string> rebootCommandOverride;
+  std::optional<std::string> shutdownCommandOverride;
+
+  // Auto-detection cache: where to start scanning fallback variants next time.
+  std::optional<std::size_t> cachedSuspendAutoStartIdx;
+  std::optional<std::size_t> cachedRebootAutoStartIdx;
+  std::optional<std::size_t> cachedRebootUefiAutoStartIdx;
+  std::optional<std::size_t> cachedShutdownAutoStartIdx;
+};
+
+namespace {
+
+  enum class PowerActionKind {
+    Suspend,
+    Reboot,
+    RebootUefi,
+    Shutdown,
+  };
+
+  bool
+  executePowerActionWithState(const std::shared_ptr<SessionActionRunner::PowerState>& state, PowerActionKind kind) {
+    if (!state) {
+      return false;
+    }
+
+    std::string_view actionName;
+    const std::vector<std::vector<std::string>>* variants = nullptr;
+    switch (kind) {
+    case PowerActionKind::Suspend:
+      actionName = "suspend";
+      variants = &suspendCommandVariants();
+      break;
+    case PowerActionKind::Reboot:
+      actionName = "reboot";
+      variants = &rebootCommandVariants();
+      break;
+    case PowerActionKind::RebootUefi:
+      actionName = "reboot_uefi";
+      variants = &rebootUefiCommandVariants();
+      break;
+    case PowerActionKind::Shutdown:
+      actionName = "shutdown";
+      variants = &shutdownCommandVariants();
+      break;
+    }
+
+    logActionContext(actionName);
+
+    std::optional<std::string> commandOverride;
+    std::optional<std::size_t> cachedIdx;
+    std::uint64_t snapshotGen = 0;
+    std::function<void()> onBeforePlainSuspend;
+    std::function<void()> onPlainSuspendAborted;
+    {
+      std::scoped_lock lock(state->mutex);
+      snapshotGen = state->configGeneration;
+      switch (kind) {
+      case PowerActionKind::Suspend:
+        commandOverride = state->suspendCommandOverride;
+        cachedIdx = state->cachedSuspendAutoStartIdx;
+        onBeforePlainSuspend = state->hooks.onBeforePlainSuspend;
+        onPlainSuspendAborted = state->hooks.onPlainSuspendAborted;
+        break;
+      case PowerActionKind::Reboot:
+        commandOverride = state->rebootCommandOverride;
+        cachedIdx = state->cachedRebootAutoStartIdx;
+        break;
+      case PowerActionKind::RebootUefi:
+        cachedIdx = state->cachedRebootUefiAutoStartIdx;
+        break;
+      case PowerActionKind::Shutdown:
+        commandOverride = state->shutdownCommandOverride;
+        cachedIdx = state->cachedShutdownAutoStartIdx;
+        break;
+      }
+    }
+
+    if (kind == PowerActionKind::Suspend && onBeforePlainSuspend) {
+      onBeforePlainSuspend();
+    }
+
+    const bool started =
+        runPowerActionResolved(actionName, commandOverride, *variants, cachedIdx, PowerLaunchMode::Detached);
+
+    if (kind == PowerActionKind::Suspend && !started && onPlainSuspendAborted) {
+      onPlainSuspendAborted();
+    }
+
+    if (!commandOverride.has_value()) {
+      std::scoped_lock lock(state->mutex);
+      if (state->configGeneration == snapshotGen) {
+        switch (kind) {
+        case PowerActionKind::Suspend:
+          state->cachedSuspendAutoStartIdx = cachedIdx;
+          break;
+        case PowerActionKind::Reboot:
+          state->cachedRebootAutoStartIdx = cachedIdx;
+          break;
+        case PowerActionKind::RebootUefi:
+          state->cachedRebootUefiAutoStartIdx = cachedIdx;
+          break;
+        case PowerActionKind::Shutdown:
+          state->cachedShutdownAutoStartIdx = cachedIdx;
+          break;
+        }
+      }
+    }
+
+    return started;
+  }
+
+} // namespace
+
+SessionActionRunner::SessionActionRunner(CompositorPlatform& platform, LockScreen& lockScreen, SessionActionHooks hooks)
+    : m_platform(platform), m_lockScreen(lockScreen), m_powerState(std::make_shared<PowerState>(std::move(hooks))) {}
+
+SessionActionRunner::~SessionActionRunner() {
+  if (m_powerState) {
+    std::scoped_lock lock(m_powerState->lifecycleMutex);
+    m_powerState->alive = false;
+  }
+}
+
+void SessionActionRunner::setHooks(SessionActionHooks hooks) {
+  std::scoped_lock lock(m_powerState->mutex);
+  m_powerState->hooks = std::move(hooks);
+}
 
 void SessionActionRunner::setPowerConfig(const ShellSessionConfig::ShellSessionPowerConfig& power) {
-  std::scoped_lock lock(m_powerMutex);
-  m_suspendCommandOverride = power.suspend;
-  m_rebootCommandOverride = power.reboot;
-  m_shutdownCommandOverride = power.shutdown;
-  m_cachedSuspendAutoStartIdx.reset();
-  m_cachedRebootAutoStartIdx.reset();
-  m_cachedRebootUefiAutoStartIdx.reset();
-  m_cachedShutdownAutoStartIdx.reset();
+  std::scoped_lock lock(m_powerState->mutex);
+  ++m_powerState->configGeneration;
+  m_powerState->suspendCommandOverride = power.suspend;
+  m_powerState->rebootCommandOverride = power.reboot;
+  m_powerState->shutdownCommandOverride = power.shutdown;
+  m_powerState->cachedSuspendAutoStartIdx.reset();
+  m_powerState->cachedRebootAutoStartIdx.reset();
+  m_powerState->cachedRebootUefiAutoStartIdx.reset();
+  m_powerState->cachedShutdownAutoStartIdx.reset();
 }
 
 void SessionActionRunner::invoke(const SessionPanelActionConfig& cfg) const {
@@ -260,12 +395,27 @@ void SessionActionRunner::invoke(const SessionPanelActionConfig& cfg) const {
     return;
   }
 
+  SessionActionHooks hooksCopy;
+  {
+    std::scoped_lock lock(m_powerState->mutex);
+    hooksCopy = m_powerState->hooks;
+  }
+
   if (cfg.action == "logout") {
-    runPowerAction(m_hooks.onLogout, [platform = &m_platform] { return platform->requestSessionExit(); }, "logout");
+    runPowerAction(
+        hooksCopy.onLogout,
+        [state = m_powerState, platform = &m_platform] {
+          std::scoped_lock lock(state->lifecycleMutex);
+          return state->alive && platform->requestSessionExit();
+        },
+        "logout"
+    );
     return;
   }
   if (cfg.action == "suspend") {
-    runPowerAction({}, [this] { return requestSuspendDetached(); }, "suspend");
+    runPowerAction(
+        {}, [state = m_powerState] { return executePowerActionWithState(state, PowerActionKind::Suspend); }, "suspend"
+    );
     return;
   }
   if (cfg.action == "lock_and_suspend") {
@@ -275,7 +425,10 @@ void SessionActionRunner::invoke(const SessionPanelActionConfig& cfg) const {
     return;
   }
   if (cfg.action == "reboot") {
-    runPowerAction(m_hooks.onReboot, [this] { return requestRebootDetached(); }, "reboot");
+    runPowerAction(
+        hooksCopy.onReboot,
+        [state = m_powerState] { return executePowerActionWithState(state, PowerActionKind::Reboot); }, "reboot"
+    );
     return;
   }
   if (cfg.action == "reboot_uefi") {
@@ -284,11 +437,18 @@ void SessionActionRunner::invoke(const SessionPanelActionConfig& cfg) const {
       kLog.error("reboot_uefi: requires systemd and a UEFI boot");
       return;
     }
-    runPowerAction(m_hooks.onReboot, [this] { return requestRebootUefiDetached(); }, "reboot_uefi");
+    runPowerAction(
+        hooksCopy.onReboot,
+        [state = m_powerState] { return executePowerActionWithState(state, PowerActionKind::RebootUefi); },
+        "reboot_uefi"
+    );
     return;
   }
   if (cfg.action == "shutdown") {
-    runPowerAction(m_hooks.onShutdown, [this] { return requestShutdownDetached(); }, "shutdown");
+    runPowerAction(
+        hooksCopy.onShutdown,
+        [state = m_powerState] { return executePowerActionWithState(state, PowerActionKind::Shutdown); }, "shutdown"
+    );
     return;
   }
   if (cfg.action == "lock") {
@@ -300,14 +460,15 @@ void SessionActionRunner::invoke(const SessionPanelActionConfig& cfg) const {
 }
 
 std::function<bool()> SessionActionRunner::hookFor(std::string_view action) const {
+  std::scoped_lock lock(m_powerState->mutex);
   if (action == "logout") {
-    return m_hooks.onLogout;
+    return m_powerState->hooks.onLogout;
   }
   if (action == "reboot" || action == "reboot_uefi") {
-    return m_hooks.onReboot;
+    return m_powerState->hooks.onReboot;
   }
   if (action == "shutdown") {
-    return m_hooks.onShutdown;
+    return m_powerState->hooks.onShutdown;
   }
   return {};
 }
@@ -315,49 +476,25 @@ std::function<bool()> SessionActionRunner::hookFor(std::string_view action) cons
 bool SessionActionRunner::lock() const { return requestLock(m_lockScreen); }
 
 bool SessionActionRunner::requestSuspendDetached() const {
-  logActionContext("suspend");
-  if (m_hooks.onBeforePlainSuspend) {
-    m_hooks.onBeforePlainSuspend();
-  }
-  std::scoped_lock lock(m_powerMutex);
-  const bool started = runPowerActionResolved(
-      "suspend", m_suspendCommandOverride, suspendCommandVariants(), m_cachedSuspendAutoStartIdx,
-      PowerLaunchMode::Detached
-  );
-  if (!started && m_hooks.onPlainSuspendAborted) {
-    m_hooks.onPlainSuspendAborted();
-  }
-  return started;
+  return executePowerActionWithState(m_powerState, PowerActionKind::Suspend);
 }
 
 bool SessionActionRunner::requestRebootDetached() const {
-  logActionContext("reboot");
-  std::scoped_lock lock(m_powerMutex);
-  return runPowerActionResolved(
-      "reboot", m_rebootCommandOverride, rebootCommandVariants(), m_cachedRebootAutoStartIdx, PowerLaunchMode::Detached
-  );
+  return executePowerActionWithState(m_powerState, PowerActionKind::Reboot);
 }
 
 bool SessionActionRunner::requestRebootUefiDetached() const {
-  logActionContext("reboot_uefi");
-  std::scoped_lock lock(m_powerMutex);
-  return runPowerActionResolved(
-      "reboot_uefi", std::nullopt, rebootUefiCommandVariants(), m_cachedRebootUefiAutoStartIdx,
-      PowerLaunchMode::Detached
-  );
+  return executePowerActionWithState(m_powerState, PowerActionKind::RebootUefi);
 }
 
 bool SessionActionRunner::requestShutdownDetached() const {
-  logActionContext("shutdown");
-  std::scoped_lock lock(m_powerMutex);
-  return runPowerActionResolved(
-      "shutdown", m_shutdownCommandOverride, shutdownCommandVariants(), m_cachedShutdownAutoStartIdx,
-      PowerLaunchMode::Detached
-  );
+  return executePowerActionWithState(m_powerState, PowerActionKind::Shutdown);
 }
 
 bool SessionActionRunner::lockThenSuspendDetached() const {
-  m_lockScreen.runAfterSessionLocked([this] { (void)requestSuspendDetached(); });
+  m_lockScreen.runAfterSessionLocked([state = m_powerState] {
+    (void)executePowerActionWithState(state, PowerActionKind::Suspend);
+  });
   m_lockScreen.prepareForSleep();
   return true;
 }
