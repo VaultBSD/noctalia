@@ -118,7 +118,7 @@ namespace noctalia::platform::freebsd {
 
   void ChargeLimitSection::onClose() {
     if (m_pendingPercent.has_value() && !dragging()) {
-      commitPending();
+      commitPending(false);
     }
     m_saveTimer.stop();
     m_pendingPercent.reset();
@@ -133,7 +133,7 @@ namespace noctalia::platform::freebsd {
     m_saveTimer.start(kAutoSaveDelay, [this] { commitPending(); });
   }
 
-  void ChargeLimitSection::commitPending() {
+  void ChargeLimitSection::commitPending(bool refreshUi) {
     if (!m_pendingPercent.has_value() || m_powerProfiles == nullptr) {
       return;
     }
@@ -155,7 +155,9 @@ namespace noctalia::platform::freebsd {
     if (!m_powerProfiles->setChargeEndThreshold(target)) {
       m_savingTarget.reset();
     }
-    PanelManager::instance().refresh();
+    if (refreshUi) {
+      PanelManager::instance().refresh();
+    }
   }
 
   bool ChargeLimitSection::sync(UPowerService* upower, PowerProfilesService* powerProfiles) {
@@ -197,12 +199,20 @@ namespace noctalia::platform::freebsd {
           ? *m_pendingPercent
           : (cl.requestPending && m_savingTarget.has_value() ? *m_savingTarget : cl.endThreshold);
       const std::uint32_t displayPercent = std::clamp(rawDisplay, cl.minEndThreshold, cl.maxEndThreshold);
-      m_syncingSlider = true;
-      if (m_slider->minValue() != minBound || m_slider->maxValue() != maxBound) {
-        m_slider->setRange(minBound, maxBound);
+      struct BoolScopeGuard {
+        bool& flag;
+        explicit BoolScopeGuard(bool& f) noexcept : flag(f) { flag = true; }
+        ~BoolScopeGuard() { flag = false; }
+        BoolScopeGuard(const BoolScopeGuard&) = delete;
+        BoolScopeGuard& operator=(const BoolScopeGuard&) = delete;
+      };
+      {
+        const BoolScopeGuard syncGuard(m_syncingSlider);
+        if (m_slider->minValue() != minBound || m_slider->maxValue() != maxBound) {
+          m_slider->setRange(minBound, maxBound);
+        }
+        m_slider->setValue(static_cast<double>(displayPercent));
       }
-      m_slider->setValue(static_cast<double>(displayPercent));
-      m_syncingSlider = false;
       if (m_valueLabel != nullptr) {
         m_valueLabel->setText(std::to_string(displayPercent) + "%");
       }

@@ -39,6 +39,7 @@ namespace freebsd_network {
 
   struct WpaSavedNetwork {
     int id = -1;
+    std::string ifname;
     std::string ssid;
     bool current = false;
   };
@@ -67,6 +68,7 @@ namespace freebsd_network {
 
   [[nodiscard]] std::uint8_t rssiDbmToPercent(int dbm) noexcept;
   [[nodiscard]] WpaStatusInfo parseWpaStatus(std::string_view text);
+  [[nodiscard]] std::string decodeWpaSsid(std::string_view escaped);
   [[nodiscard]] std::vector<AccessPointInfo> parseWpaScanResults(std::string_view text);
   [[nodiscard]] std::vector<WpaSavedNetwork> parseWpaListNetworks(std::string_view text);
   [[nodiscard]] std::pair<bool, network_manager_security::KeyManagement>
@@ -98,6 +100,8 @@ public:
 
   FreebsdNetworkService(const FreebsdNetworkService&) = delete;
   FreebsdNetworkService& operator=(const FreebsdNetworkService&) = delete;
+  FreebsdNetworkService(FreebsdNetworkService&&) = delete;
+  FreebsdNetworkService& operator=(FreebsdNetworkService&&) = delete;
 
   void setChangeCallback(ChangeCallback callback) override;
   void refresh() override;

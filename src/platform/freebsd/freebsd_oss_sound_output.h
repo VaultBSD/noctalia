@@ -31,6 +31,8 @@ public:
 
   FreebsdOssSoundOutputImpl(const FreebsdOssSoundOutputImpl&) = delete;
   FreebsdOssSoundOutputImpl& operator=(const FreebsdOssSoundOutputImpl&) = delete;
+  FreebsdOssSoundOutputImpl(FreebsdOssSoundOutputImpl&&) = delete;
+  FreebsdOssSoundOutputImpl& operator=(FreebsdOssSoundOutputImpl&&) = delete;
 
   void play(const std::string& name, const std::shared_ptr<const SoundBuffer>& buffer, float volume);
   void setVolume(float volume);

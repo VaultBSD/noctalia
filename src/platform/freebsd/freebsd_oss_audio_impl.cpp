@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstring>
 #include <format>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -66,11 +67,10 @@ namespace {
   }
 
   [[nodiscard]] struct mix_dev* findRecDev(struct mixer* mix) {
-    if (struct mix_dev* dev = findPreferredMixerDev(mix, {"rec", "mic", "monitor", "igain"}); dev != nullptr) {
-      return dev;
-    }
-    return mix != nullptr ? ::mixer_get_dev(mix, 0) : nullptr;
+    return findPreferredMixerDev(mix, {"rec", "mic", "igain", "line"});
   }
+
+  using MixerPtr = std::unique_ptr<struct mixer, decltype(&::mixer_close)>;
 
   [[nodiscard]] float averageVolume(const struct mix_dev* dev) noexcept {
     if (dev == nullptr) {
@@ -98,7 +98,7 @@ namespace {
 
     for (int i = 0; i < nMixers; ++i) {
       const std::string path = openPathForUnit(i);
-      struct mixer* mix = ::mixer_open(path.c_str());
+      const MixerPtr mix(::mixer_open(path.c_str()), &::mixer_close);
       if (mix == nullptr) {
         continue;
       }
@@ -116,22 +116,20 @@ namespace {
       }
       snap.description = !desc.empty() ? std::move(desc) : snap.name;
 
-      struct mix_dev* playDev = findPlayDev(mix);
+      struct mix_dev* playDev = findPlayDev(mix.get());
       if ((mode < 0 || (mode & MIX_MODE_PLAY) != 0) && playDev != nullptr) {
         snap.canPlay = true;
         snap.playVolume = averageVolume(playDev);
-        snap.playMuted = MIX_ISMUTE(mix, playDev->devno) != 0;
+        snap.playMuted = MIX_ISMUTE(mix.get(), playDev->devno) != 0;
       }
 
-      struct mix_dev* recDev = findRecDev(mix);
+      struct mix_dev* recDev = findRecDev(mix.get());
       const bool hasRecMask = mix->recmask != 0;
       if (((mode >= 0 && (mode & MIX_MODE_REC) != 0) || hasRecMask) && recDev != nullptr) {
         snap.canRec = true;
         snap.recVolume = averageVolume(recDev);
-        snap.recMuted = MIX_ISMUTE(mix, recDev->devno) != 0;
+        snap.recMuted = MIX_ISMUTE(mix.get(), recDev->devno) != 0;
       }
-
-      ::mixer_close(mix);
 
       if (snap.canPlay || snap.canRec) {
         result.devices.push_back(std::move(snap));
@@ -142,15 +140,17 @@ namespace {
   }
 
   bool freebsdSetDevVolume(int unit, bool isInput, float volume) {
+    if (!std::isfinite(volume)) {
+      return false;
+    }
     const std::string path = openPathForUnit(unit);
-    struct mixer* mix = ::mixer_open(path.c_str());
+    const MixerPtr mix(::mixer_open(path.c_str()), &::mixer_close);
     if (mix == nullptr) {
       return false;
     }
 
-    struct mix_dev* dev = isInput ? findRecDev(mix) : findPlayDev(mix);
+    struct mix_dev* dev = isInput ? findRecDev(mix.get()) : findPlayDev(mix.get());
     if (dev == nullptr) {
-      ::mixer_close(mix);
       return false;
     }
 
@@ -159,28 +159,23 @@ namespace {
     const float clamped = std::clamp(volume, 0.0F, 1.0F);
     const int pct = static_cast<int>(std::lround(clamped * 100.0F));
     int packed = (pct & 0x7F) | ((pct & 0x7F) << 8);
-    const int rc = ::ioctl(mix->fd, MIXER_WRITE(dev->devno), &packed);
-    ::mixer_close(mix);
-    return rc == 0;
+    return ::ioctl(mix->fd, MIXER_WRITE(dev->devno), &packed) == 0;
   }
 
   bool freebsdSetDevMuted(int unit, bool isInput, bool muted) {
     const std::string path = openPathForUnit(unit);
-    struct mixer* mix = ::mixer_open(path.c_str());
+    const MixerPtr mix(::mixer_open(path.c_str()), &::mixer_close);
     if (mix == nullptr) {
       return false;
     }
 
-    struct mix_dev* dev = isInput ? findRecDev(mix) : findPlayDev(mix);
+    struct mix_dev* dev = isInput ? findRecDev(mix.get()) : findPlayDev(mix.get());
     if (dev == nullptr) {
-      ::mixer_close(mix);
       return false;
     }
 
     mix->dev = dev;
-    const int rc = ::mixer_set_mute(mix, muted ? MIX_MUTE : MIX_UNMUTE);
-    ::mixer_close(mix);
-    return rc == 0;
+    return ::mixer_set_mute(mix.get(), muted ? MIX_MUTE : MIX_UNMUTE) == 0;
   }
 
   bool freebsdSetDefaultUnit(int unit) {
@@ -188,13 +183,11 @@ namespace {
       return false;
     }
     const std::string path = openPathForUnit(unit);
-    struct mixer* mix = ::mixer_open(path.c_str());
+    const MixerPtr mix(::mixer_open(path.c_str()), &::mixer_close);
     if (mix == nullptr) {
       return false;
     }
-    const int rc = ::mixer_set_dunit(mix, unit);
-    ::mixer_close(mix);
-    return rc == 0;
+    return ::mixer_set_dunit(mix.get(), unit) == 0;
   }
 #endif
 
@@ -210,7 +203,7 @@ namespace freebsd_oss {
   }
 
   std::optional<int> sourceUnitFromNodeId(std::uint32_t id) noexcept {
-    if (id < kSourceIdBase) {
+    if (id < kSourceIdBase || (id - kSourceIdBase) >= (kSourceIdBase - kSinkIdBase)) {
       return std::nullopt;
     }
     return static_cast<int>(id - kSourceIdBase);
@@ -219,9 +212,14 @@ namespace freebsd_oss {
   AudioState buildAudioState(const OssProbeResult& probe, std::optional<int> selectedSourceUnit) {
     AudioState state;
 
+    auto unitInRange = [](int unit) noexcept { return unit >= 0 && unit < 100; };
+
     std::unordered_map<std::string, int> playDescCounts;
     std::unordered_map<std::string, int> recDescCounts;
     for (const auto& dev : probe.devices) {
+      if (!unitInRange(dev.unit)) {
+        continue;
+      }
       if (dev.canPlay) {
         ++playDescCounts[dev.description];
       }
@@ -232,14 +230,14 @@ namespace freebsd_oss {
 
     int chosenSinkUnit = -1;
     for (const auto& dev : probe.devices) {
-      if (dev.canPlay && dev.unit == probe.defaultUnit) {
+      if (unitInRange(dev.unit) && dev.canPlay && dev.unit == probe.defaultUnit) {
         chosenSinkUnit = dev.unit;
         break;
       }
     }
     if (chosenSinkUnit < 0) {
       for (const auto& dev : probe.devices) {
-        if (dev.canPlay) {
+        if (unitInRange(dev.unit) && dev.canPlay) {
           chosenSinkUnit = dev.unit;
           break;
         }
@@ -249,7 +247,7 @@ namespace freebsd_oss {
     int chosenSourceUnit = -1;
     if (selectedSourceUnit.has_value()) {
       for (const auto& dev : probe.devices) {
-        if (dev.canRec && dev.unit == *selectedSourceUnit) {
+        if (unitInRange(dev.unit) && dev.canRec && dev.unit == *selectedSourceUnit) {
           chosenSourceUnit = dev.unit;
           break;
         }
@@ -257,7 +255,7 @@ namespace freebsd_oss {
     }
     if (chosenSourceUnit < 0) {
       for (const auto& dev : probe.devices) {
-        if (dev.canRec && dev.unit == probe.defaultUnit) {
+        if (unitInRange(dev.unit) && dev.canRec && dev.unit == probe.defaultUnit) {
           chosenSourceUnit = dev.unit;
           break;
         }
@@ -265,7 +263,7 @@ namespace freebsd_oss {
     }
     if (chosenSourceUnit < 0) {
       for (const auto& dev : probe.devices) {
-        if (dev.canRec) {
+        if (unitInRange(dev.unit) && dev.canRec) {
           chosenSourceUnit = dev.unit;
           break;
         }
@@ -273,6 +271,9 @@ namespace freebsd_oss {
     }
 
     for (const auto& dev : probe.devices) {
+      if (!unitInRange(dev.unit)) {
+        continue;
+      }
       if (dev.canPlay) {
         AudioNode node;
         node.id = kSinkIdBase + static_cast<std::uint32_t>(dev.unit);
@@ -417,6 +418,9 @@ const AudioNode* FreebsdOssAudioImpl::defaultSource() const noexcept {
 }
 
 void FreebsdOssAudioImpl::setSinkVolume(std::uint32_t id, float volume) {
+  if (!std::isfinite(volume) || findSink(id) == nullptr) {
+    return;
+  }
   const auto unit = freebsd_oss::sinkUnitFromNodeId(id);
   if (!unit.has_value() || !m_ops.setPlayVolume) {
     return;
@@ -430,6 +434,9 @@ void FreebsdOssAudioImpl::setSinkVolume(std::uint32_t id, float volume) {
 }
 
 void FreebsdOssAudioImpl::setSinkMuted(std::uint32_t id, bool muted) {
+  if (findSink(id) == nullptr) {
+    return;
+  }
   const auto unit = freebsd_oss::sinkUnitFromNodeId(id);
   if (!unit.has_value() || !m_ops.setPlayMuted) {
     return;
@@ -442,6 +449,9 @@ void FreebsdOssAudioImpl::setSinkMuted(std::uint32_t id, bool muted) {
 }
 
 void FreebsdOssAudioImpl::setDefaultSink(std::uint32_t id) {
+  if (findSink(id) == nullptr) {
+    return;
+  }
   const auto unit = freebsd_oss::sinkUnitFromNodeId(id);
   if (!unit.has_value() || !m_ops.setDefaultUnit) {
     return;
@@ -454,6 +464,9 @@ void FreebsdOssAudioImpl::setDefaultSink(std::uint32_t id) {
 }
 
 void FreebsdOssAudioImpl::setSourceVolume(std::uint32_t id, float volume) {
+  if (!std::isfinite(volume) || findSource(id) == nullptr) {
+    return;
+  }
   const auto unit = freebsd_oss::sourceUnitFromNodeId(id);
   if (!unit.has_value() || !m_ops.setRecVolume) {
     return;
@@ -467,6 +480,9 @@ void FreebsdOssAudioImpl::setSourceVolume(std::uint32_t id, float volume) {
 }
 
 void FreebsdOssAudioImpl::setSourceMuted(std::uint32_t id, bool muted) {
+  if (findSource(id) == nullptr) {
+    return;
+  }
   const auto unit = freebsd_oss::sourceUnitFromNodeId(id);
   if (!unit.has_value() || !m_ops.setRecMuted) {
     return;

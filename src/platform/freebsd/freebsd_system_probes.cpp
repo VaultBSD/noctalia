@@ -97,6 +97,9 @@ namespace noctalia::platform::freebsd {
     if (::sysctlbyname("dev.cpu.0.freq_levels", nullptr, &levelsSize, nullptr, 0) == 0 && levelsSize > 0) {
       std::string levels(levelsSize, '\0');
       if (::sysctlbyname("dev.cpu.0.freq_levels", levels.data(), &levelsSize, nullptr, 0) == 0) {
+        while (!levels.empty() && levels.back() == '\0') {
+          levels.pop_back();
+        }
         std::istringstream iss{levels};
         std::string token;
         int bestMhz = 0;
@@ -138,6 +141,7 @@ namespace noctalia::platform::freebsd {
       return std::nullopt;
     }
     std::vector<long> cpTimes(size / sizeof(long));
+    size = cpTimes.size() * sizeof(long);
     if (::sysctlbyname("kern.cp_times", cpTimes.data(), &size, nullptr, 0) != 0) {
       return std::nullopt;
     }
@@ -181,14 +185,20 @@ namespace noctalia::platform::freebsd {
   }
 
   std::vector<DiskMount> readPhysicalDiskMounts() {
-    struct statfs* mntbuf = nullptr;
-    const int count = ::getmntinfo(&mntbuf, MNT_NOWAIT);
-    if (count <= 0 || mntbuf == nullptr) {
+    const int count = ::getfsstat(nullptr, 0, MNT_NOWAIT);
+    if (count <= 0) {
+      return {};
+    }
+
+    std::vector<struct statfs> mntbuf(static_cast<std::size_t>(count) + 4U);
+    const int populated =
+        ::getfsstat(mntbuf.data(), static_cast<long>(mntbuf.size() * sizeof(struct statfs)), MNT_NOWAIT);
+    if (populated <= 0) {
       return {};
     }
 
     std::unordered_map<std::string, DiskMount> bySource;
-    for (int i = 0; i < count; ++i) {
+    for (std::size_t i = 0; i < static_cast<std::size_t>(populated); ++i) {
       std::string source = mntbuf[i].f_mntfromname;
       std::string path = mntbuf[i].f_mntonname;
       std::string filesystem = mntbuf[i].f_fstypename;

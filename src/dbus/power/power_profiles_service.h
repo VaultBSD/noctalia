@@ -5,7 +5,6 @@
 #include "dbus/power/power_profiles_types.h"
 #include "dbus/power/upower_power_profiles_impl.h"
 #include "platform/freebsd/freebsd_power_profiles_impl.h"
-#include "platform/freebsd/freebsd_power_profiles_stub.h"
 
 #include <concepts>
 #include <cstdint>

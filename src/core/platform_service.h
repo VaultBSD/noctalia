@@ -51,7 +51,10 @@ namespace noctalia::platform {
     explicit ServicePollSource(T& service) noexcept : m_service(service) {}
 
     void dispatch(const std::vector<pollfd>& fds, std::size_t startIdx) override {
-      if (m_service.watchFd() >= 0 && (fds[startIdx].revents & POLLIN) != 0) {
+      if (m_polledFd >= 0
+          && startIdx < fds.size()
+          && fds[startIdx].fd == m_polledFd
+          && (fds[startIdx].revents & (POLLIN | POLLERR | POLLHUP)) != 0) {
         m_service.dispatchWatch();
       }
     }
@@ -59,13 +62,15 @@ namespace noctalia::platform {
   protected:
     void doAddPollFds(std::vector<pollfd>& fds) override {
       const int fd = m_service.watchFd();
-      if (fd >= 0) {
-        fds.push_back({.fd = fd, .events = POLLIN, .revents = 0});
+      m_polledFd = fd >= 0 ? fd : -1;
+      if (m_polledFd >= 0) {
+        fds.push_back({.fd = m_polledFd, .events = POLLIN, .revents = 0});
       }
     }
 
   private:
     T& m_service;
+    int m_polledFd = -1;
   };
 
 } // namespace noctalia::platform

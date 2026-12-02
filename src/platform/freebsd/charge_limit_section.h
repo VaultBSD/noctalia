@@ -24,7 +24,7 @@ namespace noctalia::platform::freebsd {
 
   private:
     void scheduleAutoSave();
-    void commitPending();
+    void commitPending(bool refreshUi = true);
 
     UPowerService* m_upower = nullptr;
     PowerProfilesService* m_powerProfiles = nullptr;

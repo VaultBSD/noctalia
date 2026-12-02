@@ -94,9 +94,11 @@ int main() {
   }
 
   {
-    // Shutdown falls through sync permission failures (/sbin/shutdown, sudo -n, doas -n) to detached pkexec.
+    // Shutdown falls through sync permission failures (/sbin/shutdown, sudo -n, doas -n) to detached pkexec,
+    // invoking beforeInteractiveAuth once before launching pkexec.
     std::vector<RecordedCall> syncCalls;
     std::vector<std::vector<std::string>> detachedCalls;
+    int beforeAuthCalls = 0;
     const PowerActionOps ops{
         .tryConsoleKit = [](PowerAction) { return false; },
         .commandExists = [](const char*) { return true; },
@@ -106,18 +108,42 @@ int main() {
               return process::RunResult{.exitCode = 1, .err = "Operation not permitted"};
             },
         .runDetached =
-            [&detachedCalls](const std::vector<std::string>& args) {
+            [&detachedCalls, &beforeAuthCalls](const std::vector<std::string>& args) {
+              TEST_CHECK(beforeAuthCalls == 1);
               detachedCalls.push_back(args);
               return true;
             },
+        .beforeInteractiveAuth = [&beforeAuthCalls] { ++beforeAuthCalls; },
     };
     TEST_CHECK(executePowerAction(PowerAction::Shutdown, ops));
+    TEST_CHECK(beforeAuthCalls == 1);
     TEST_CHECK(syncCalls.size() == 3);
     TEST_CHECK(syncCalls[0].args == std::vector<std::string>({"/sbin/shutdown", "-p", "now"}));
     TEST_CHECK(syncCalls[1].args == std::vector<std::string>({"sudo", "-n", "/sbin/shutdown", "-p", "now"}));
     TEST_CHECK(syncCalls[2].args == std::vector<std::string>({"doas", "-n", "/sbin/shutdown", "-p", "now"}));
     TEST_CHECK(detachedCalls.size() == 1);
     TEST_CHECK(detachedCalls[0] == std::vector<std::string>({"pkexec", "/sbin/shutdown", "-p", "now"}));
+  }
+
+  {
+    // ConsoleKit and sync success paths do not trigger beforeInteractiveAuth.
+    int beforeAuthCalls = 0;
+    const PowerActionOps ckOps{
+        .tryConsoleKit = [](PowerAction) { return true; },
+        .beforeInteractiveAuth = [&beforeAuthCalls] { ++beforeAuthCalls; },
+    };
+    TEST_CHECK(executePowerAction(PowerAction::Reboot, ckOps));
+    TEST_CHECK(beforeAuthCalls == 0);
+
+    const PowerActionOps syncOps{
+        .tryConsoleKit = [](PowerAction) { return false; },
+        .commandExists = [](const char*) { return true; },
+        .runSync = [](const std::vector<std::string>&,
+                      std::optional<std::chrono::milliseconds>) { return process::RunResult{.exitCode = 0}; },
+        .beforeInteractiveAuth = [&beforeAuthCalls] { ++beforeAuthCalls; },
+    };
+    TEST_CHECK(executePowerAction(PowerAction::Reboot, syncOps));
+    TEST_CHECK(beforeAuthCalls == 0);
   }
 
   {

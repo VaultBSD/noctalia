@@ -70,6 +70,8 @@ public:
 
   FreebsdOssAudioImpl(const FreebsdOssAudioImpl&) = delete;
   FreebsdOssAudioImpl& operator=(const FreebsdOssAudioImpl&) = delete;
+  FreebsdOssAudioImpl(FreebsdOssAudioImpl&&) = delete;
+  FreebsdOssAudioImpl& operator=(FreebsdOssAudioImpl&&) = delete;
 
   void setChangeCallback(ChangeCallback callback) { m_changeCallback = std::move(callback); }
   void setVolumePreviewCallback(VolumePreviewCallback callback) { m_volumePreviewCallback = std::move(callback); }

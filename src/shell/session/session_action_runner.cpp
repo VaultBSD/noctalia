@@ -190,6 +190,10 @@ namespace {
   [[nodiscard]] bool runPowerActionResolved(
       std::string_view action, const std::optional<std::string>& commandOverride,
       const std::vector<std::vector<std::string>>& variants, std::optional<std::size_t>& cacheIdx, PowerLaunchMode mode
+#ifdef __FreeBSD__
+      ,
+      std::function<void()> beforeInteractiveAuth = {}
+#endif
   ) {
     if (commandOverride.has_value()) {
       return runPowerOverride(action, *commandOverride, mode);
@@ -197,7 +201,9 @@ namespace {
 #ifdef __FreeBSD__
     if (const auto freebsdAction = noctalia::platform::freebsd::powerActionFromName(action);
         freebsdAction.has_value()) {
-      return noctalia::platform::freebsd::executePowerAction(*freebsdAction);
+      auto ops = noctalia::platform::freebsd::defaultPowerActionOps();
+      ops.beforeInteractiveAuth = std::move(beforeInteractiveAuth);
+      return noctalia::platform::freebsd::executePowerAction(*freebsdAction, ops);
     }
 #endif
     return runResolvedPowerCommand(action, variants, cacheIdx, mode);
@@ -310,6 +316,10 @@ namespace {
     std::uint64_t snapshotGen = 0;
     std::function<void()> onBeforePlainSuspend;
     std::function<void()> onPlainSuspendAborted;
+#ifdef __FreeBSD__
+    std::function<void(std::string_view)> onPowerTransitionStarted;
+    std::function<void()> onPowerTransitionFailed;
+#endif
     {
       std::scoped_lock lock(state->mutex);
       snapshotGen = state->configGeneration;
@@ -323,6 +333,10 @@ namespace {
       case PowerActionKind::Reboot:
         commandOverride = state->rebootCommandOverride;
         cachedIdx = state->cachedRebootAutoStartIdx;
+#ifdef __FreeBSD__
+        onPowerTransitionStarted = state->hooks.onPowerTransitionStarted;
+        onPowerTransitionFailed = state->hooks.onPowerTransitionFailed;
+#endif
         break;
       case PowerActionKind::RebootUefi:
         cachedIdx = state->cachedRebootUefiAutoStartIdx;
@@ -330,6 +344,10 @@ namespace {
       case PowerActionKind::Shutdown:
         commandOverride = state->shutdownCommandOverride;
         cachedIdx = state->cachedShutdownAutoStartIdx;
+#ifdef __FreeBSD__
+        onPowerTransitionStarted = state->hooks.onPowerTransitionStarted;
+        onPowerTransitionFailed = state->hooks.onPowerTransitionFailed;
+#endif
         break;
       }
     }
@@ -338,8 +356,25 @@ namespace {
       onBeforePlainSuspend();
     }
 
+#ifdef __FreeBSD__
+    const bool trackTransition =
+        !commandOverride.has_value() && (kind == PowerActionKind::Reboot || kind == PowerActionKind::Shutdown);
+    if (trackTransition && onPowerTransitionStarted) {
+      onPowerTransitionStarted(actionName);
+    }
+
+    const bool started = runPowerActionResolved(
+        actionName, commandOverride, *variants, cachedIdx, PowerLaunchMode::Detached,
+        trackTransition ? onPowerTransitionFailed : std::function<void()>{}
+    );
+
+    if (trackTransition && !started && onPowerTransitionFailed) {
+      onPowerTransitionFailed();
+    }
+#else
     const bool started =
         runPowerActionResolved(actionName, commandOverride, *variants, cachedIdx, PowerLaunchMode::Detached);
+#endif
 
     if (kind == PowerActionKind::Suspend && !started && onPlainSuspendAborted) {
       onPlainSuspendAborted();
@@ -489,7 +524,12 @@ std::function<bool()> SessionActionRunner::hookFor(std::string_view action) cons
 bool SessionActionRunner::lock() const { return requestLock(m_lockScreen); }
 
 bool SessionActionRunner::requestSuspendDetached() const {
+#ifdef __FreeBSD__
+  std::thread([state = m_powerState] { (void)executePowerActionWithState(state, PowerActionKind::Suspend); }).detach();
+  return true;
+#else
   return executePowerActionWithState(m_powerState, PowerActionKind::Suspend);
+#endif
 }
 
 bool SessionActionRunner::requestRebootDetached() const {
@@ -506,7 +546,11 @@ bool SessionActionRunner::requestShutdownDetached() const {
 
 bool SessionActionRunner::lockThenSuspendDetached() const {
   m_lockScreen.runAfterSessionLocked([state = m_powerState] {
+#ifdef __FreeBSD__
+    std::thread([state] { (void)executePowerActionWithState(state, PowerActionKind::Suspend); }).detach();
+#else
     (void)executePowerActionWithState(state, PowerActionKind::Suspend);
+#endif
   });
   m_lockScreen.prepareForSleep();
   return true;

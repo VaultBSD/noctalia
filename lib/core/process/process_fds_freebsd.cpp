@@ -2,7 +2,9 @@
 #include "core/process/process_fds.h"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
+#include <cstddef>
 #include <cstring>
 #include <format>
 #include <string>
@@ -36,7 +38,7 @@ namespace {
 
   bool startsWith(std::string_view value, std::string_view prefix) { return value.starts_with(prefix); }
 
-  std::string bucketTarget(std::string target) {
+  std::string bucketTarget(std::string_view target) {
     if (startsWith(target, "socket:")) {
       return "socket";
     }
@@ -47,20 +49,19 @@ namespace {
       return "memfd";
     }
     if (startsWith(target, "anon_inode:")) {
-      return target;
+      return std::string(target);
     }
     constexpr std::string_view kDeletedSuffix = " (deleted)";
     if (target.ends_with(kDeletedSuffix)) {
       const std::size_t slash = target.rfind('/');
       if (slash != std::string::npos) {
-        return std::format("{}/*{}", std::string_view(target).substr(0, slash), kDeletedSuffix);
+        return std::format("{}/*{}", target.substr(0, slash), kDeletedSuffix);
       }
     }
     if (target.size() > 120) {
-      target.resize(117);
-      target += "...";
+      return std::format("{}...", target.substr(0, 117));
     }
-    return target;
+    return std::string(target);
   }
 
 } // namespace
@@ -95,24 +96,29 @@ std::string ProcessFds::describeOpenFileDescriptors(std::size_t maxTargets) {
   std::size_t count = 0;
   std::unordered_map<std::string, std::size_t> targetCounts;
 
-  int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_FILEDESC, static_cast<int>(::getpid())};
+  std::array<int, 4> mib{CTL_KERN, KERN_PROC, KERN_PROC_FILEDESC, static_cast<int>(::getpid())};
   std::size_t len = 0;
-  if (::sysctl(mib, 4, nullptr, &len, nullptr, 0) != 0 || len == 0) {
+  if (::sysctl(mib.data(), mib.size(), nullptr, &len, nullptr, 0) != 0 || len == 0) {
     return std::format("open_fds=unavailable (sysctl KERN_PROC_FILEDESC failed: {}), {}", std::strerror(errno), limit);
   }
   // Grow slightly in case a few descriptors open between sizing and fetching.
   len += len / 4 + sizeof(kinfo_file) * 4;
   std::vector<char> buffer(len);
-  if (::sysctl(mib, 4, buffer.data(), &len, nullptr, 0) != 0) {
+  if (::sysctl(mib.data(), mib.size(), buffer.data(), &len, nullptr, 0) != 0) {
     return std::format("open_fds=unavailable (sysctl KERN_PROC_FILEDESC failed: {}), {}", std::strerror(errno), limit);
   }
 
+  constexpr std::size_t kPathOffset = offsetof(struct kinfo_file, kf_path);
   for (std::size_t offset = 0; offset + sizeof(int) <= len;) {
     const auto* kif = reinterpret_cast<const kinfo_file*>(buffer.data() + offset);
-    if (kif->kf_structsize <= 0 || offset + static_cast<std::size_t>(kif->kf_structsize) > len) {
+    if (kif->kf_structsize <= 0) {
       break;
     }
-    offset += static_cast<std::size_t>(kif->kf_structsize);
+    const auto structSize = static_cast<std::size_t>(kif->kf_structsize);
+    if (structSize < kPathOffset || offset + structSize > len) {
+      break;
+    }
+    offset += structSize;
     if (kif->kf_fd < 0) {
       continue;
     }
@@ -148,7 +154,13 @@ std::string ProcessFds::describeOpenFileDescriptors(std::size_t maxTargets) {
       break;
     case KF_TYPE_VNODE:
     case KF_TYPE_DEV:
-      bucket = kif->kf_path[0] != '\0' ? bucketTarget(kif->kf_path) : "vnode";
+      if (structSize > kPathOffset) {
+        const std::size_t maxPathLen = structSize - kPathOffset;
+        const std::size_t pathLen = ::strnlen(kif->kf_path, maxPathLen);
+        bucket = pathLen > 0 ? bucketTarget(std::string_view{kif->kf_path, pathLen}) : "vnode";
+      } else {
+        bucket = "vnode";
+      }
       break;
     default:
       bucket = "other";

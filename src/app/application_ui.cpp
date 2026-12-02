@@ -434,19 +434,22 @@ void Application::initLockScreenAndSession() {
     hookState->skipLockOnNextSleep.store(false, std::memory_order_relaxed);
   };
 #ifdef __FreeBSD__
-  sessionActionHooks.onPowerTransitionStarted = [this](std::string_view /*action*/) {
-    const std::uint64_t generation = m_powerDimGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
-    DeferredCall::callLater([this, generation] {
-      if (m_powerDimGeneration.load(std::memory_order_relaxed) != generation) {
+  const auto powerDimState = m_powerDimState;
+  sessionActionHooks.onPowerTransitionStarted = [this, powerDimState](std::string_view /*action*/) {
+    const std::uint64_t generation = powerDimState->generation.fetch_add(1, std::memory_order_relaxed) + 1;
+    DeferredCall::callLater([this, powerDimState, generation] {
+      if (!powerDimState->alive.load(std::memory_order_acquire)
+          || powerDimState->generation.load(std::memory_order_relaxed) != generation) {
         return;
       }
       m_powerDimOverlay.show();
     });
   };
-  sessionActionHooks.onPowerTransitionFailed = [this] {
-    const std::uint64_t generation = m_powerDimGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
-    DeferredCall::callLater([this, generation] {
-      if (m_powerDimGeneration.load(std::memory_order_relaxed) != generation) {
+  sessionActionHooks.onPowerTransitionFailed = [this, powerDimState] {
+    const std::uint64_t generation = powerDimState->generation.fetch_add(1, std::memory_order_relaxed) + 1;
+    DeferredCall::callLater([this, powerDimState, generation] {
+      if (!powerDimState->alive.load(std::memory_order_acquire)
+          || powerDimState->generation.load(std::memory_order_relaxed) != generation) {
         return;
       }
       m_powerDimOverlay.hide();
