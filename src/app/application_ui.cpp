@@ -417,11 +417,22 @@ void Application::initLockScreenAndSession() {
   }
 
   SessionActionHooks sessionActionHooks;
-  sessionActionHooks.onLogout = [this] { return m_hookManager.fireBlocking(HookKind::LoggingOut); };
-  sessionActionHooks.onReboot = [this] { return m_hookManager.fireBlocking(HookKind::Rebooting); };
-  sessionActionHooks.onShutdown = [this] { return m_hookManager.fireBlocking(HookKind::ShuttingDown); };
-  sessionActionHooks.onBeforePlainSuspend = [this] { m_skipLockOnNextSleep = true; };
-  sessionActionHooks.onPlainSuspendAborted = [this] { m_skipLockOnNextSleep = false; };
+  const auto hookState = m_sessionHookState;
+  sessionActionHooks.onLogout = [this, hookState] {
+    return hookState->alive.load(std::memory_order_acquire) && m_hookManager.fireBlocking(HookKind::LoggingOut);
+  };
+  sessionActionHooks.onReboot = [this, hookState] {
+    return hookState->alive.load(std::memory_order_acquire) && m_hookManager.fireBlocking(HookKind::Rebooting);
+  };
+  sessionActionHooks.onShutdown = [this, hookState] {
+    return hookState->alive.load(std::memory_order_acquire) && m_hookManager.fireBlocking(HookKind::ShuttingDown);
+  };
+  sessionActionHooks.onBeforePlainSuspend = [hookState] {
+    hookState->skipLockOnNextSleep.store(true, std::memory_order_relaxed);
+  };
+  sessionActionHooks.onPlainSuspendAborted = [hookState] {
+    hookState->skipLockOnNextSleep.store(false, std::memory_order_relaxed);
+  };
 #ifdef __FreeBSD__
   sessionActionHooks.onPowerTransitionStarted = [this](std::string_view /*action*/) {
     const std::uint64_t generation = m_powerDimGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
