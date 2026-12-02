@@ -3,7 +3,7 @@
 #include "config/config_types.h"
 
 #include <functional>
-#include <mutex>
+#include <memory>
 #include <string_view>
 
 class CompositorPlatform;
@@ -26,7 +26,15 @@ struct SessionActionHooks {
 
 class SessionActionRunner {
 public:
+  struct PowerState;
+
   explicit SessionActionRunner(CompositorPlatform& platform, LockScreen& lockScreen, SessionActionHooks hooks = {});
+  ~SessionActionRunner();
+
+  SessionActionRunner(const SessionActionRunner&) = delete;
+  SessionActionRunner& operator=(const SessionActionRunner&) = delete;
+  SessionActionRunner(SessionActionRunner&&) = delete;
+  SessionActionRunner& operator=(SessionActionRunner&&) = delete;
 
   void setHooks(SessionActionHooks hooks);
   void setPowerConfig(const ShellSessionConfig::ShellSessionPowerConfig& power);
@@ -43,18 +51,5 @@ private:
 
   CompositorPlatform& m_platform;
   LockScreen& m_lockScreen;
-  SessionActionHooks m_hooks;
-
-  // Session power command resolution is used from UI threads and worker threads
-  // (panel/IPC/lock-and-suspend), so keep it internally synchronized.
-  mutable std::mutex m_powerMutex;
-  mutable std::optional<std::string> m_suspendCommandOverride;
-  mutable std::optional<std::string> m_rebootCommandOverride;
-  mutable std::optional<std::string> m_shutdownCommandOverride;
-
-  // Auto-detection cache: where to start scanning fallback variants next time.
-  mutable std::optional<std::size_t> m_cachedSuspendAutoStartIdx;
-  mutable std::optional<std::size_t> m_cachedRebootAutoStartIdx;
-  mutable std::optional<std::size_t> m_cachedRebootUefiAutoStartIdx;
-  mutable std::optional<std::size_t> m_cachedShutdownAutoStartIdx;
+  std::shared_ptr<PowerState> m_powerState;
 };

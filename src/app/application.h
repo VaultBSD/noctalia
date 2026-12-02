@@ -298,7 +298,11 @@ private:
   // Set on PrepareForSleep(true); cleared when the session lock engages (or the lock aborts).
   bool m_releaseSleepDelayWhenLocked = false;
   // Set before Noctalia-initiated suspend so PrepareForSleep skips lock-before-sleep.
-  bool m_skipLockOnNextSleep = false;
+  struct SessionHookState {
+    std::atomic<bool> alive{true};
+    std::atomic<bool> skipLockOnNextSleep{false};
+  };
+  std::shared_ptr<SessionHookState> m_sessionHookState = std::make_shared<SessionHookState>();
   std::uint64_t m_outputPowerRequestGeneration = 0;
   std::unique_ptr<AccountsService> m_accountsService;
   std::unique_ptr<ScreenSaverService> m_screenSaverService;
