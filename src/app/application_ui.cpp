@@ -435,14 +435,36 @@ void Application::initLockScreenAndSession() {
   };
 #ifdef __FreeBSD__
   const auto powerDimState = m_powerDimState;
-  sessionActionHooks.onPowerTransitionStarted = [this, powerDimState](std::string_view /*action*/) {
+  const auto actionForName = [](std::string_view action) {
+    return action == "reboot" ? noctalia::platform::freebsd::PowerDimOverlay::Action::Reboot
+                              : noctalia::platform::freebsd::PowerDimOverlay::Action::Shutdown;
+  };
+  sessionActionHooks.onPowerConfirmRequested = [this, powerDimState,
+                                                actionForName](std::string_view action, std::function<void()> proceed) {
+    if (!powerDimState->alive.load(std::memory_order_acquire) || m_lockScreen.isActive()) {
+      return false;
+    }
+    const auto overlayAction = actionForName(action);
     const std::uint64_t generation = powerDimState->generation.fetch_add(1, std::memory_order_relaxed) + 1;
-    DeferredCall::callLater([this, powerDimState, generation] {
+    DeferredCall::callLater([this, powerDimState, generation, overlayAction, proceed = std::move(proceed)]() mutable {
       if (!powerDimState->alive.load(std::memory_order_acquire)
           || powerDimState->generation.load(std::memory_order_relaxed) != generation) {
         return;
       }
-      m_powerDimOverlay.show();
+      m_panelManager.closePanel(/*animateClose=*/false);
+      m_powerDimOverlay.showConfirmation(overlayAction, std::move(proceed));
+    });
+    return true;
+  };
+  sessionActionHooks.onPowerTransitionStarted = [this, powerDimState, actionForName](std::string_view action) {
+    const auto overlayAction = actionForName(action);
+    const std::uint64_t generation = powerDimState->generation.fetch_add(1, std::memory_order_relaxed) + 1;
+    DeferredCall::callLater([this, powerDimState, generation, overlayAction] {
+      if (!powerDimState->alive.load(std::memory_order_acquire)
+          || powerDimState->generation.load(std::memory_order_relaxed) != generation) {
+        return;
+      }
+      m_powerDimOverlay.show(overlayAction);
     });
   };
   sessionActionHooks.onPowerTransitionFailed = [this, powerDimState] {
@@ -466,7 +488,7 @@ void Application::initLockScreenAndSession() {
 void Application::initInputDispatch() {
   m_wayland.setPointerEventCallback([this](const PointerEvent& event) {
 #ifdef __FreeBSD__
-    if (m_powerDimOverlay.isActive()) {
+    if (m_powerDimOverlay.onPointerEvent(event)) {
       return;
     }
 #endif
@@ -546,7 +568,7 @@ void Application::initInputDispatch() {
   });
   m_wayland.setKeyboardEventCallback([this](const KeyboardEvent& event) {
 #ifdef __FreeBSD__
-    if (m_powerDimOverlay.isActive()) {
+    if (m_powerDimOverlay.onKeyboardEvent(event)) {
       return;
     }
 #endif
