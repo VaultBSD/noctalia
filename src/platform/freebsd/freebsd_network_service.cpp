@@ -1514,10 +1514,10 @@ void FreebsdNetworkService::forgetSsid(const std::string& ssid) {
       continue;
     }
     const std::string& targetWlan = !net.ifname.empty() ? net.ifname : fallbackWlan;
-    if (!targetWlan.empty() && sendControlOk(targetWlan, std::format("REMOVE_NETWORK {}", net.id))) {
-      if (std::ranges::find(modifiedIfaces, targetWlan) == modifiedIfaces.end()) {
-        modifiedIfaces.push_back(targetWlan);
-      }
+    if (!targetWlan.empty()
+        && sendControlOk(targetWlan, std::format("REMOVE_NETWORK {}", net.id))
+        && std::ranges::find(modifiedIfaces, targetWlan) == modifiedIfaces.end()) {
+      modifiedIfaces.push_back(targetWlan);
     }
   }
   if (!modifiedIfaces.empty()) {
