@@ -80,7 +80,7 @@ namespace noctalia::platform::freebsd {
                         : std::format("Shutting down automatically in {} seconds", clamped);
   }
 
-  std::string PowerDimOverlay::transitioningText(Action action) {
+  std::string_view PowerDimOverlay::transitioningText(Action action) {
     return action == Action::Reboot ? "Restarting\xE2\x80\xA6" : "Shutting down\xE2\x80\xA6";
   }
 

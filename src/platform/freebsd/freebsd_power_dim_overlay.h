@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 class Box;
@@ -74,7 +75,7 @@ namespace noctalia::platform::freebsd {
     bool onKeyboardEvent(const KeyboardEvent& event);
 
     [[nodiscard]] static std::string countdownSubtitle(Action action, int seconds);
-    [[nodiscard]] static std::string transitioningText(Action action);
+    [[nodiscard]] static std::string_view transitioningText(Action action);
 
   private:
     enum class FocusButton : std::uint8_t {
@@ -126,7 +127,7 @@ namespace noctalia::platform::freebsd {
     Mode m_mode = Mode::Hidden;
     std::optional<Action> m_action;
     FocusButton m_focusedButton = FocusButton::Confirm;
-    std::chrono::steady_clock::time_point m_confirmDeadline{};
+    std::chrono::steady_clock::time_point m_confirmDeadline;
     Timer m_countdownTimer;
     std::function<void()> m_onConfirm;
     std::function<void()> m_onCancel;

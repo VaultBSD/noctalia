@@ -473,7 +473,7 @@ void SessionActionRunner::invoke(const SessionPanelActionConfig& cfg) const {
     return;
   }
   if (cfg.action == "reboot") {
-    auto proceed = [state = m_powerState, hook = std::move(hooksCopy.onReboot)]() mutable {
+    auto proceed = [state = m_powerState, hook = std::move(hooksCopy.onReboot)] mutable {
       runPowerAction(hook, [state] { return executePowerActionWithState(state, PowerActionKind::Reboot); }, "reboot");
     };
 #ifdef __FreeBSD__
@@ -498,7 +498,7 @@ void SessionActionRunner::invoke(const SessionPanelActionConfig& cfg) const {
     return;
   }
   if (cfg.action == "shutdown") {
-    auto proceed = [state = m_powerState, hook = std::move(hooksCopy.onShutdown)]() mutable {
+    auto proceed = [state = m_powerState, hook = std::move(hooksCopy.onShutdown)] mutable {
       runPowerAction(
           hook, [state] { return executePowerActionWithState(state, PowerActionKind::Shutdown); }, "shutdown"
       );
