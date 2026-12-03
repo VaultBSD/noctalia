@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   intake:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, podman]
     steps:
       # Short-lived token from the Noctalia Automation GitHub App (org variable
       # AUTOMATION_APP_CLIENT_ID, org secret AUTOMATION_APP_PRIVATE_KEY), limited to

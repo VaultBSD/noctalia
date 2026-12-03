@@ -13,7 +13,7 @@ concurrency:
 jobs:
   release-policy:
     name: Maintainer public key checks
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, podman]
     permissions:
       contents: read
     steps:
@@ -26,7 +26,7 @@ jobs:
 
   format:
     name: clang-format
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, podman]
     container:
       image: archlinux:latest
     steps:
@@ -46,7 +46,7 @@ jobs:
 
   format-docs:
     name: docs format
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, podman]
     container:
       image: archlinux:latest
     steps:
@@ -61,7 +61,7 @@ jobs:
 
   build:
     name: Build (debug)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, podman]
     container:
       image: archlinux:latest
     steps:
@@ -114,7 +114,7 @@ jobs:
 
   lint:
     name: clang-tidy
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, podman]
     container:
       image: archlinux:latest
     steps:
@@ -132,7 +132,7 @@ jobs:
 
   build-fedora:
     name: Build (Fedora 44)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, podman]
     # Pinned: Fedora 44 ships sdbus-c++ 2.2.1, which catches code that only compiles against newer releases.
     container:
       image: fedora:44
@@ -177,7 +177,7 @@ jobs:
 
   build-freebsd:
     name: Build (FreeBSD 15)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, podman]
     steps:
       - uses: actions/checkout@v6
 

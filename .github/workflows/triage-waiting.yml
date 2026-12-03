@@ -16,7 +16,7 @@ concurrency:
 jobs:
   waiting:
     if: ${{ github.repository == 'noctalia-dev/noctalia' && !github.event.issue.pull_request }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, podman]
     steps:
       # A reply from the reporter clears the waiting labels, so the daily stale pass does not
       # close an answered issue. Uses the built-in token, so no `unlabeled` event fires; the

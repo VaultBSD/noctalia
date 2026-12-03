@@ -16,7 +16,7 @@ permissions:
 jobs:
   stale:
     if: ${{ github.repository == 'noctalia-dev/noctalia' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, podman]
     steps:
       # actions/stale only-labels is an AND list, so each label gets its own pass.
       # Issues carrying neither label are never touched.
