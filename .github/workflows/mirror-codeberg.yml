@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   mirror:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, podman]
     if: ${{ github.repository == 'noctalia-dev/noctalia' }}
     steps:
       - name: Checkout

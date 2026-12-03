@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   close-v4-issue:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, podman]
     if: github.event.issue.state == 'open'
     steps:
       - name: Close issues reported against v4
