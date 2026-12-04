@@ -28,12 +28,12 @@ jobs:
     name: clang-format
     runs-on: [self-hosted, linux, podman]
     container:
-      image: archlinux:latest
+      image: localhost/vaultbsd-ci-arch:c3cef8219cc5
     steps:
       # Arch's rolling `clang` package is the pinned major; the guard fails loudly when Arch moves on.
-      - name: Install tools
+      - name: Ensure tools
         run: |
-          pacman -Syu --noconfirm --needed git just clang python
+          pacman -Q git just clang python >/dev/null 2>&1 || pacman -Syu --noconfirm --needed git just clang python
           clang-format --version | grep -q 'version 23\.' || { clang-format --version; echo "error: expected clang-format 23" >&2; exit 1; }
 
       - uses: actions/checkout@v6
@@ -48,13 +48,27 @@ jobs:
     name: docs format
     runs-on: [self-hosted, linux, podman]
     container:
-      image: archlinux:latest
+      image: localhost/vaultbsd-ci-arch:c3cef8219cc5
     steps:
-      - name: Install tools
+      - name: Ensure tools
         run: |
-          pacman -Syu --noconfirm --needed git just nodejs npm
+          pacman -Q git just nodejs npm >/dev/null 2>&1 || pacman -Syu --noconfirm --needed git just nodejs npm
 
       - uses: actions/checkout@v6
+
+      - name: Cache remark formatter dependencies
+        id: remark-cache
+        uses: actions/cache@v4
+        with:
+          path: tools/remark/node_modules
+          key: remark-node-modules-${{ hashFiles('tools/remark/package-lock.json') }}
+
+      - name: Refresh cached remark lock timestamp
+        if: steps.remark-cache.outputs.cache-hit == 'true'
+        run: |
+          if [ -f tools/remark/node_modules/.package-lock.json ]; then
+            touch tools/remark/node_modules/.package-lock.json
+          fi
 
       - name: Check formatting
         run: just format-docs-check
@@ -63,41 +77,37 @@ jobs:
     name: Build (debug)
     runs-on: [self-hosted, linux, podman]
     container:
-      image: archlinux:latest
+      image: localhost/vaultbsd-ci-arch:c3cef8219cc5
     steps:
       - &arch-deps
-        name: Install dependencies
+        name: Ensure dependencies
         run: |
-          pacman -Syu --noconfirm --needed \
-            base-devel git meson ninja pkgconf ccache zstd \
-            wayland wayland-protocols \
-            libglvnd freetype2 fontconfig noto-fonts \
-            cairo pango harfbuzz \
-            libxkbcommon glib2 \
-            libsecret libsodium \
-            sdbus-cpp libpipewire wireplumber polkit \
-            pam curl libwebp libjxl libsndfile librsvg \
-            libqalculate libxml2 \
-            md4c tomlplusplus libical \
-            nlohmann-json stb \
+          pkgs=(
+            base-devel git meson ninja pkgconf ccache zstd
+            wayland wayland-protocols
+            libglvnd freetype2 fontconfig noto-fonts
+            cairo pango harfbuzz
+            libxkbcommon glib2
+            libsecret libsodium
+            sdbus-cpp libpipewire wireplumber polkit
+            pam curl libwebp libjxl libsndfile librsvg
+            libqalculate libxml2
+            md4c tomlplusplus libical
+            nlohmann-json stb
             jemalloc just clang
+          )
+          pacman -Q "${pkgs[@]}" >/dev/null 2>&1 || pacman -Syu --noconfirm --needed "${pkgs[@]}"
 
       - uses: actions/checkout@v6
 
-      # Meson picks up ccache automatically. Only pushes to main save the cache, so
-      # PR runs reuse it without evicting each other from the repository quota.
-      - &ccache-env
-        name: Configure ccache
+      # Meson picks up ccache automatically; shared host-local cache avoids 32 Mbps uplink uploads.
+      - name: Configure ccache
         run: |
-          echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache" >> "$GITHUB_ENV"
-          echo "CCACHE_MAXSIZE=1G" >> "$GITHUB_ENV"
-
-      - name: Restore ccache
-        uses: actions/cache/restore@v4
-        with:
-          path: .ccache
-          key: ccache-arch-${{ github.sha }}
-          restore-keys: ccache-arch-
+          mkdir -p /var/cache/ci/ccache/noctalia-arch
+          echo "CCACHE_DIR=/var/cache/ci/ccache/noctalia-arch" >> "$GITHUB_ENV"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "CCACHE_NOHASHDIR=true" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=5G" >> "$GITHUB_ENV"
 
       - name: Build
         run: just build
@@ -105,18 +115,11 @@ jobs:
       - name: Test
         run: just test debug --print-errorlogs
 
-      - name: Save ccache
-        if: github.event_name == 'push'
-        uses: actions/cache/save@v4
-        with:
-          path: .ccache
-          key: ccache-arch-${{ github.sha }}
-
   lint:
     name: clang-tidy
     runs-on: [self-hosted, linux, podman]
     container:
-      image: archlinux:latest
+      image: localhost/vaultbsd-ci-arch:c3cef8219cc5
     steps:
       - *arch-deps
 
@@ -135,45 +138,39 @@ jobs:
     runs-on: [self-hosted, linux, podman]
     # Pinned: Fedora 44 ships sdbus-c++ 2.2.1, which catches code that only compiles against newer releases.
     container:
-      image: fedora:44
+      image: localhost/vaultbsd-ci-fedora44:21ed775b71a4
     steps:
-      - name: Install dependencies
+      - name: Ensure dependencies
         run: |
-          dnf install -y --setopt=install_weak_deps=False \
-            git meson gcc-c++ just ccache tar zstd \
-            wayland-devel wayland-protocols-devel \
-            libEGL-devel mesa-libGLES-devel \
-            freetype-devel fontconfig-devel \
-            cairo-devel pango-devel harfbuzz-devel \
-            libxkbcommon-devel glib2-devel \
-            libsecret-devel libsodium-devel \
-            sdbus-cpp-devel pipewire-devel wireplumber-devel \
-            pam-devel polkit-devel libcurl-devel libwebp-devel libjxl-devel libsndfile-devel librsvg2-devel \
-            libqalculate-devel libxml2-devel \
-            md4c-devel tomlplusplus-devel libical-devel \
-            json-devel stb_image_resize2-devel stb_image_write-devel \
+          pkgs=(
+            git meson gcc-c++ just ccache tar zstd
+            wayland-devel wayland-protocols-devel
+            libEGL-devel mesa-libGLES-devel
+            freetype-devel fontconfig-devel
+            cairo-devel pango-devel harfbuzz-devel
+            libxkbcommon-devel glib2-devel
+            libsecret-devel libsodium-devel
+            sdbus-cpp-devel pipewire-devel wireplumber-devel
+            pam-devel polkit-devel libcurl-devel libwebp-devel libjxl-devel libsndfile-devel librsvg2-devel
+            libqalculate-devel libxml2-devel
+            md4c-devel tomlplusplus-devel libical-devel
+            json-devel stb_image_resize2-devel stb_image_write-devel
             jemalloc-devel
+          )
+          rpm -q --whatprovides "${pkgs[@]}" >/dev/null 2>&1 || dnf install -y --setopt=install_weak_deps=False "${pkgs[@]}"
 
       - uses: actions/checkout@v6
 
-      - *ccache-env
-
-      - name: Restore ccache
-        uses: actions/cache/restore@v4
-        with:
-          path: .ccache
-          key: ccache-fedora-${{ github.sha }}
-          restore-keys: ccache-fedora-
+      - name: Configure ccache
+        run: |
+          mkdir -p /var/cache/ci/ccache/noctalia-fedora
+          echo "CCACHE_DIR=/var/cache/ci/ccache/noctalia-fedora" >> "$GITHUB_ENV"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "CCACHE_NOHASHDIR=true" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=5G" >> "$GITHUB_ENV"
 
       - name: Build
         run: just build
-
-      - name: Save ccache
-        if: github.event_name == 'push'
-        uses: actions/cache/save@v4
-        with:
-          path: .ccache
-          key: ccache-fedora-${{ github.sha }}
 
   build-freebsd:
     name: Build (FreeBSD 15)
@@ -182,10 +179,11 @@ jobs:
       - uses: actions/checkout@v6
 
       - name: Restore ccache
+        id: freebsd-ccache
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ccache-freebsd-${{ github.sha }}
+          key: ccache-freebsd-${{ hashFiles('meson.build', 'meson_options.txt') }}
           restore-keys: ccache-freebsd-
 
       - name: Build and test
@@ -219,14 +217,16 @@ jobs:
           run: |
             set -eu
             export CCACHE_DIR="$PWD/.ccache"
+            export CCACHE_BASEDIR="$PWD"
+            export CCACHE_NOHASHDIR=true
             export CCACHE_MAXSIZE=1G
             just build
             just test debug --print-errorlogs
             rm -rf build-debug compile_commands.json
 
       - name: Save ccache
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.freebsd-ccache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .ccache
-          key: ccache-freebsd-${{ github.sha }}
+          key: ccache-freebsd-${{ hashFiles('meson.build', 'meson_options.txt') }}
