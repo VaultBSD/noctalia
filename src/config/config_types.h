@@ -555,6 +555,8 @@ struct WallpaperMonitorOverride {
   std::optional<std::string> directory;
   std::optional<std::string> directoryLight;
   std::optional<std::string> directoryDark;
+  std::optional<std::string> wallpaperLight;
+  std::optional<std::string> wallpaperDark;
 
   bool operator==(const WallpaperMonitorOverride&) const = default;
 };
@@ -592,6 +594,9 @@ struct WallpaperConfig {
   std::string directoryLight;  // empty = directory
   std::string directoryDark;   // empty = directory
   bool perMonitorDirectories = false;
+  bool themeAware = false;
+  std::string wallpaperLight;
+  std::string wallpaperDark;
   WallpaperAutomationConfig automation;
   std::vector<WallpaperMonitorOverride> monitorOverrides;
 
@@ -1994,6 +1999,15 @@ struct AccessibilityConfig {
   bool operator==(const AccessibilityConfig&) const = default;
 };
 
+struct CursorConfig {
+  std::string theme;
+  int size = 24;
+  bool themeAware = false;
+  std::string lightTheme;
+  std::string darkTheme;
+  bool operator==(const CursorConfig&) const = default;
+};
+
 struct HotCornersConfig {
   bool enabled = false;
   // Hold time in the corner before the action runs. 0 = trigger immediately on enter.
@@ -2040,6 +2054,7 @@ struct Config {
   IdleConfig idle;
   HooksConfig hooks;
   ThemeConfig theme;
+  CursorConfig cursor;
   ControlCenterConfig controlCenter;
   PluginsConfig plugins;
   AccessibilityConfig accessibility;
@@ -2072,6 +2087,7 @@ struct ConfigChangeSet {
   bool idle = true;
   bool hooks = true;
   bool theme = true;
+  bool cursor = true;
   bool controlCenter = true;
   bool plugins = true;
   bool hotCorners = true;
@@ -2103,6 +2119,7 @@ struct ConfigChangeSet {
         || idle
         || hooks
         || theme
+        || cursor
         || controlCenter
         || plugins
         || hotCorners

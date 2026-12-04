@@ -79,6 +79,8 @@
 #include "shell/wayland/clipboard_service.h"
 #include "shell/wayland/virtual_keyboard_service.h"
 #include "system/battery_warning_monitor.h"
+#include "system/brightness_service.h"
+#include "system/cursor_theme_service.h"
 #include "system/dependency_service.h"
 #include "system/desktop_entry_poll_source.h"
 #include "system/gamma_service.h"
@@ -87,6 +89,7 @@
 #include "system/location_service.h"
 #include "system/lock_keys_poll_source.h"
 #include "system/lock_keys_service.h"
+#include "system/power_state_persistence.h"
 #include "system/screen_time_service.h"
 #include "system/telemetry_service.h"
 #include "system/weather_poll_source.h"
@@ -110,6 +113,8 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace sdbus {
@@ -234,6 +239,7 @@ private:
   void syncPolkitAgent();
   bool likelySupportsInSessionPolkit() const noexcept;
   void syncClipboardService();
+  void syncCursorTheme();
   void syncStorageKeyProvider();
   void syncScreenTimeService();
   void performGreeterSync(bool quiet = false);
@@ -261,6 +267,7 @@ private:
   void onNetworkStateChangedForEvents(const NetworkState& state, NetworkChangeOrigin origin);
   void onBluetoothStateChangedForEvents(const BluetoothState& state, BluetoothStateChangeOrigin origin);
   void onPowerProfileChangedForEvents(const PowerProfilesState& state, PowerProfilesChangeOrigin origin);
+  void flushPendingBrightnessSaves();
   std::vector<PollSource*> currentPollSources();
   std::vector<PollSource*> buildPollSources();
 
@@ -322,6 +329,7 @@ private:
   };
   std::unique_ptr<MprisService> m_mprisService;
   std::unique_ptr<PowerProfilesService> m_powerProfilesService;
+  std::optional<PowerStatePersistence> m_powerStatePersistence;
   std::unique_ptr<INetworkService> m_networkService;
   std::unique_ptr<NetworkSecretAgent> m_networkSecretAgent;
   ExternalIpService m_externalIpService{&m_httpClient, &m_configService};
@@ -472,7 +480,12 @@ private:
   Timer m_pluginAutoUpdateTimer;
   Timer m_graphicsRecoveryTimer;
   Timer m_templateHoldTimer;
+  Timer m_brightnessSaveTimer;
+  std::unordered_map<std::string, BrightnessService::SavedDisplayBrightness> m_pendingBrightnessSaves;
   std::uint64_t m_greeterSyncGeneration = 0;
+  std::vector<CursorThemeInfo> m_cursorThemes;
+  std::string m_lastAppliedCursorTheme;
+  int m_lastAppliedCursorSize = -1;
   int m_graphicsRecoveryAttempts = 0;
   bool m_graphicsRecoveryScheduled = false;
 

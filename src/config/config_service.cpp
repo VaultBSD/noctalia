@@ -606,6 +606,11 @@ ConfigService::WallpaperBatch::~WallpaperBatch() {
   --m_config.m_wallpaperBatchDepth;
   if (m_config.m_wallpaperBatchDepth == 0 && m_config.m_wallpaperBatchDirty) {
     m_config.m_wallpaperBatchDirty = false;
+    const bool needsReload = std::exchange(m_config.m_wallpaperBatchReload, false);
+    if (needsReload) {
+      m_config.loadAll();
+      m_config.fireReloadCallbacks();
+    }
     if (m_config.m_wallpaperChangeCallback) {
       m_config.m_wallpaperChangeCallback();
     }
@@ -712,6 +717,7 @@ void ConfigService::fireReloadCallbacks() {
     add(m_lastChange.idle, "idle");
     add(m_lastChange.hooks, "hooks");
     add(m_lastChange.theme, "theme");
+    add(m_lastChange.cursor, "cursor");
     add(m_lastChange.controlCenter, "controlCenter");
     add(m_lastChange.plugins, "plugins");
     add(m_lastChange.accessibility, "accessibility");
@@ -746,6 +752,22 @@ std::optional<bool> ConfigService::stateBool(std::string_view owner, std::string
 
 bool ConfigService::setStateBool(std::string_view owner, std::string_view key, bool value) {
   return m_stateStore.setBool(owner, key, value);
+}
+
+std::optional<std::int64_t> ConfigService::stateInt(std::string_view owner, std::string_view key) const {
+  return m_stateStore.intValue(owner, key);
+}
+
+bool ConfigService::setStateInt(std::string_view owner, std::string_view key, std::int64_t value) {
+  return m_stateStore.setInt(owner, key, value);
+}
+
+std::optional<double> ConfigService::stateDouble(std::string_view owner, std::string_view key) const {
+  return m_stateStore.doubleValue(owner, key);
+}
+
+bool ConfigService::setStateDouble(std::string_view owner, std::string_view key, double value) {
+  return m_stateStore.setDouble(owner, key, value);
 }
 
 bool ConfigService::stateOwnerValid(std::string_view owner) const { return m_stateStore.ownerValid(owner); }

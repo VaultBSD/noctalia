@@ -60,6 +60,9 @@ public:
   // outputs plus the default. Returns false if the path does not exist or the
   // connector is unknown. Shared by the wallpaper-set IPC handler and plugin scripts.
   bool applyWallpaperImage(const std::optional<std::string>& connector, const std::string& path);
+  // Applies the configured Light or Dark wallpaper variant when `wallpaper.theme_aware`
+  // is enabled. No-op when disabled, uninitialized, or already showing that wallpaper.
+  void applyThemeVariantWallpaper(bool isLightMode);
   void setAutomationGate(std::function<bool()> gate);
   bool ownsSurface(wl_surface* surface) const noexcept;
   bool onPointerEvent(const PointerEvent& event);

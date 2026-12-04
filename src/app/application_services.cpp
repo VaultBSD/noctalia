@@ -77,6 +77,7 @@
 #include "shell/wayland/output_power_globals.h"
 #include "shell/wayland/shell_globals.h"
 #include "system/brightness_service.h"
+#include "system/cursor_theme_service.h"
 #include "system/distro_info.h"
 #include "system/easyeffects_service.h"
 #include "system/keyboard_backlight_service.h"
@@ -535,6 +536,32 @@ void Application::syncStorageKeyProvider() {
   m_storageKeyProvider.configure(storage.keySource, storage.keyFile, encryptedDataExists);
 }
 
+void Application::syncCursorTheme() {
+  const CursorConfig& cursor = m_configService.config().cursor;
+  const bool isLight = m_themeService.isLightMode();
+  const std::string effectiveTheme = resolveEffectiveCursorTheme(cursor, isLight);
+  if (!isValidCursorThemeId(effectiveTheme)) {
+    if (effectiveTheme.empty()) {
+      m_lastAppliedCursorTheme.clear();
+      m_lastAppliedCursorSize = -1;
+    } else {
+      kLog.warn("ignoring invalid cursor theme id '{}'", effectiveTheme);
+    }
+    return;
+  }
+  const int effectiveSize = std::clamp(cursor.size, 12, 96);
+  if (effectiveTheme == m_lastAppliedCursorTheme && effectiveSize == m_lastAppliedCursorSize) {
+    return;
+  }
+  if (m_cursorThemes.empty()
+      || std::ranges::none_of(m_cursorThemes, [&](const CursorThemeInfo& t) { return t.id == effectiveTheme; })) {
+    m_cursorThemes = discoverCursorThemes();
+  }
+  applyCursorTheme(cursor, isLight, m_cursorThemes);
+  m_lastAppliedCursorTheme = effectiveTheme;
+  m_lastAppliedCursorSize = effectiveSize;
+}
+
 void Application::initServices() {
   if (!security::initializeSecurityPrimitives()) {
     kLog.error("libsodium initialization failed; encrypted persistence is unavailable");
@@ -790,13 +817,19 @@ void Application::initStyleThemeAndWayland() {
 
   m_themeService.setResolvedCallback([this, lastResolvedThemeMode = std::optional<std::string>{},
                                       lastGeneratedPalette = std::optional<noctalia::theme::GeneratedPalette>{},
-                                      syncScriptApiWallpaperDirectory](
+                                      resolvedEpoch = std::uint64_t{0}, syncScriptApiWallpaperDirectory](
                                          const noctalia::theme::GeneratedPalette& generated, std::string_view mode
                                      ) mutable {
+    const std::uint64_t myEpoch = ++resolvedEpoch;
     const std::string resolvedMode(mode);
     const std::string configuredMode(enumToKey(kThemeModes, m_themeService.configuredMode()));
     m_scriptApi.setDarkMode(!m_themeService.isLightMode());
     syncScriptApiWallpaperDirectory();
+    m_wallpaper.applyThemeVariantWallpaper(m_themeService.isLightMode());
+    if (myEpoch != resolvedEpoch) {
+      return;
+    }
+    syncCursorTheme();
     const std::optional<std::string> previousMode = lastResolvedThemeMode;
     lastResolvedThemeMode = resolvedMode;
     const bool colorsChanged = !lastGeneratedPalette.has_value() || *lastGeneratedPalette != generated;
@@ -813,6 +846,7 @@ void Application::initStyleThemeAndWayland() {
     }
   });
   m_themeService.apply();
+  syncCursorTheme();
   {
     // Enabling the key alone leaves the template inputs unchanged, so no application would
     // carry the write; sync the current mode directly.
@@ -834,6 +868,14 @@ void Application::initStyleThemeAndWayland() {
   syncScriptApiWallpaperDirectory();
   syncScriptApiShellTimeFormats();
   m_configService.addReloadCallback([this] { m_themeService.onConfigReload(); }, "theme");
+  m_configService.addReloadCallback(
+      [this] {
+        if (m_configService.lastChange().cursor) {
+          syncCursorTheme();
+        }
+      },
+      "cursor"
+  );
   m_configService.addReloadCallback(syncScriptApiWallpaperDirectory, "wallpaper");
   m_configService.addReloadCallback(syncScriptApiShellTimeFormats, "shell-time-formats");
   {
@@ -1371,6 +1413,43 @@ void Application::initSystemBusServices() {
     } else {
       try {
         m_powerProfilesService = std::make_unique<PowerProfilesService>(*m_systemBus);
+        m_powerStatePersistence.emplace(
+            PowerStatePersistence::Actions{
+                .readSavedProfile =
+                    [this] {
+                      return m_configService.stateString(
+                          PowerStatePersistence::kStateOwner, PowerStatePersistence::kProfileKey
+                      );
+                    },
+                .writeSavedProfile =
+                    [this](std::string_view profile) {
+                      (void)m_configService.setStateString(
+                          PowerStatePersistence::kStateOwner, PowerStatePersistence::kProfileKey, profile
+                      );
+                    },
+                .readSavedChargeEndThreshold =
+                    [this] {
+                      return m_configService.stateInt(
+                          PowerStatePersistence::kStateOwner, PowerStatePersistence::kChargeEndThresholdKey
+                      );
+                    },
+                .writeSavedChargeEndThreshold =
+                    [this](std::int64_t percent) {
+                      (void)m_configService.setStateInt(
+                          PowerStatePersistence::kStateOwner, PowerStatePersistence::kChargeEndThresholdKey, percent
+                      );
+                    },
+                .applyProfile =
+                    [this](std::string_view profile) { return m_powerProfilesService->setActiveProfile(profile); },
+                .applyChargeEndThreshold =
+                    [this](std::uint32_t percent) { return m_powerProfilesService->setChargeEndThreshold(percent); },
+            }
+        );
+        m_powerProfilesService->setChargeLimitChangeCallback([this](std::uint32_t endThreshold) {
+          if (m_powerStatePersistence.has_value()) {
+            m_powerStatePersistence->onChargeLimitChanged(endThreshold);
+          }
+        });
         m_powerProfilesService->setChangeCallback(
             [this, shouldRefreshControlCenter](const PowerProfilesState& state, PowerProfilesChangeOrigin origin) {
               m_bar.refresh();
@@ -1378,13 +1457,25 @@ void Application::initSystemBusServices() {
                 m_panelManager.refresh();
               }
 
-              const std::string& active = state.activeProfile;
-              if (active.empty()) {
-                return;
+              if (!state.activeProfile.empty()) {
+                onPowerProfileChangedForEvents(state, origin);
               }
-              onPowerProfileChangedForEvents(state, origin);
+              if (m_powerStatePersistence.has_value()) {
+                m_powerStatePersistence->onPowerProfilesChanged(
+                    state, origin, m_powerProfilesService->hasStateSnapshot(), m_powerProfilesService->chargeLimit(),
+                    PowerProfilesService::kChargeLimitSupported
+                );
+              }
             }
         );
+        if (m_powerProfilesService->hasStateSnapshot()
+            || (PowerProfilesService::kChargeLimitSupported && m_powerProfilesService->chargeLimit().supported)) {
+          m_powerStatePersistence->onPowerProfilesChanged(
+              m_powerProfilesService->state(), PowerProfilesChangeOrigin::External,
+              m_powerProfilesService->hasStateSnapshot(), m_powerProfilesService->chargeLimit(),
+              PowerProfilesService::kChargeLimitSupported
+          );
+        }
         if (m_powerProfilesService->hasStateSnapshot() && !m_powerProfilesService->activeProfile().empty()) {
           m_prevPowerProfileActiveForEvents = m_powerProfilesService->activeProfile();
           kLog.info("power profiles active profile: {}", m_powerProfilesService->activeProfile());
@@ -1395,6 +1486,7 @@ void Application::initSystemBusServices() {
         }
       } catch (const std::exception& e) {
         kLog.warn("power profiles disabled: {}", e.what());
+        m_powerStatePersistence.reset();
         m_powerProfilesService.reset();
       }
     }
@@ -1582,15 +1674,65 @@ void Application::initSystemBusServices() {
   }
 }
 
+void Application::flushPendingBrightnessSaves() {
+  m_brightnessSaveTimer.stop();
+  if (m_pendingBrightnessSaves.empty()) {
+    return;
+  }
+
+  auto pending = std::move(m_pendingBrightnessSaves);
+  m_pendingBrightnessSaves.clear();
+
+  auto displays = m_configService.stateStringArray("brightness", "displays").value_or(std::vector<std::string>{});
+  bool displaysChanged = false;
+  for (const auto& [displayId, saved] : pending) {
+    if (!std::ranges::contains(displays, displayId)) {
+      displays.push_back(displayId);
+      displaysChanged = true;
+    }
+    (void)m_configService.setStateDouble(
+        "brightness", StateStore::encodeKey("d_", displayId, "_level"), static_cast<double>(saved.value)
+    );
+    (void)m_configService.setStateString("brightness", StateStore::encodeKey("d_", displayId, "_phase"), saved.phase);
+  }
+  if (displaysChanged) {
+    (void)m_configService.setStateStringArray("brightness", "displays", displays);
+  }
+}
+
 void Application::initBrightnessAndPipewire() {
   auto shouldRefreshControlCenter = [this] { return m_panelManager.isOpenPanel("control-center"); };
 
   try {
+    std::unordered_map<std::string, BrightnessService::SavedDisplayBrightness> initialBrightness;
+    if (const auto displays = m_configService.stateStringArray("brightness", "displays"); displays.has_value()) {
+      for (const auto& displayId : *displays) {
+        const auto level = m_configService.stateDouble("brightness", StateStore::encodeKey("d_", displayId, "_level"));
+        if (!level.has_value() || !std::isfinite(*level)) {
+          continue;
+        }
+        const auto phase = m_configService.stateString("brightness", StateStore::encodeKey("d_", displayId, "_phase"))
+                               .value_or("manual");
+        initialBrightness.emplace(
+            displayId,
+            BrightnessService::SavedDisplayBrightness{
+                .value = static_cast<float>(std::clamp(*level, 0.0, 1.0)),
+                .phase = phase,
+            }
+        );
+      }
+    }
+
     m_brightnessService = std::make_unique<BrightnessService>(
-        m_systemBus.get(), m_compositorPlatform, m_configService.config().brightness, m_configService.config().location
+        m_systemBus.get(), m_compositorPlatform, m_configService.config().brightness, m_configService.config().location,
+        BrightnessDdcRetryDelays{}, BrightnessScheduleTiming{}, BrightnessClockFn{}, std::move(initialBrightness),
+        [this](const std::string& displayId, const BrightnessService::SavedDisplayBrightness& saved) {
+          m_pendingBrightnessSaves[displayId] = saved;
+          m_brightnessSaveTimer.start(std::chrono::milliseconds(250), [this] { flushPendingBrightnessSaves(); });
+        }
     );
     m_brightnessService->setChangeCallback([this, shouldRefreshControlCenter] {
-      if (!m_brightnessService->lastChangeWasScheduled()) {
+      if (!m_brightnessService->lastChangeSuppressesOsd()) {
         m_brightnessOsd.onBrightnessChanged(*m_brightnessService);
       }
       m_bar.refresh();

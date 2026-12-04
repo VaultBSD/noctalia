@@ -335,6 +335,7 @@ namespace settings {
     std::vector<SelectOption> customPalettes;
     std::vector<SelectOption> communityTemplates;
     std::vector<SelectOption> fontFamilies;
+    std::vector<SelectOption> cursorThemes;
     std::string shellAvatarPath;
     std::vector<std::string> keyboardLayoutNames;
   };

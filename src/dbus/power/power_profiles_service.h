@@ -24,6 +24,7 @@ namespace noctalia::platform {
     { T::kChargeLimitSupported } -> std::convertible_to<bool>;
     requires std::constructible_from<T, SystemBus&>;
     { svc.setChangeCallback(typename T::ChangeCallback{}) } -> std::same_as<void>;
+    { svc.setChargeLimitChangeCallback(typename T::ChargeLimitChangeCallback{}) } -> std::same_as<void>;
     { svc.refresh() } -> std::same_as<void>;
     { constSvc.hasStateSnapshot() } -> std::same_as<bool>;
     { constSvc.state() } -> std::same_as<const PowerProfilesState&>;

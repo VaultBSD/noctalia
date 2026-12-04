@@ -6,6 +6,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 class IpcService;
@@ -49,6 +50,13 @@ using BrightnessClockFn = std::function<std::chrono::system_clock::time_point()>
 
 class BrightnessService {
 public:
+  struct SavedDisplayBrightness {
+    float value = 1.0F;
+    std::string phase;
+
+    bool operator==(const SavedDisplayBrightness&) const = default;
+  };
+  using UserBrightnessSavedCallback = std::function<void(const std::string& displayId, const SavedDisplayBrightness&)>;
   using ChangeCallback = std::function<void()>;
   enum class BatchChangePhase {
     Begin,
@@ -57,7 +65,9 @@ public:
 
   BrightnessService(
       SystemBus* bus, CompositorPlatform& platform, const BrightnessConfig& config, const LocationConfig& location,
-      BrightnessDdcRetryDelays retryDelays = {}, BrightnessScheduleTiming timing = {}, BrightnessClockFn clockFn = {}
+      BrightnessDdcRetryDelays retryDelays = {}, BrightnessScheduleTiming timing = {}, BrightnessClockFn clockFn = {},
+      std::unordered_map<std::string, SavedDisplayBrightness> initialBrightness = {},
+      UserBrightnessSavedCallback onUserBrightnessSaved = {}
   );
   ~BrightnessService();
 
@@ -79,8 +89,10 @@ public:
   void registerIpc(IpcService& ipc, const std::function<void(BatchChangePhase)>& onBatchChange = {});
 
   void setChangeCallback(ChangeCallback callback);
+  void setUserBrightnessSavedCallback(UserBrightnessSavedCallback callback);
 
   bool lastChangeWasScheduled() const noexcept;
+  bool lastChangeSuppressesOsd() const noexcept;
 
   // Poll integration — inotify fd for external brightness changes.
   int watchFd() const noexcept;

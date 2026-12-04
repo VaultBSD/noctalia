@@ -423,6 +423,7 @@ namespace {
         && a.idle == b.idle
         && a.hooks == b.hooks
         && a.theme == b.theme
+        && a.cursor == b.cursor
         && a.accessibility == b.accessibility
         && a.controlCenter == b.controlCenter
         && pluginsConfigEqual(a.plugins, b.plugins);
@@ -922,6 +923,7 @@ ConfigChangeSet computeConfigChangeSet(const Config& prev, const Config& next) {
       .idle = !(prev.idle == next.idle),
       .hooks = !(prev.hooks == next.hooks),
       .theme = !(prev.theme == next.theme),
+      .cursor = !(prev.cursor == next.cursor),
       .controlCenter = !(prev.controlCenter == next.controlCenter),
       .plugins = !pluginsConfigEqual(prev.plugins, next.plugins),
       .hotCorners = !(prev.hotCorners == next.hotCorners),
@@ -2268,7 +2270,55 @@ void ConfigService::setWallpaperChangeCallback(ChangeCallback callback) {
   m_wallpaperChangeCallback = std::move(callback);
 }
 
-void ConfigService::setWallpaperPath(const std::optional<std::string>& connectorName, const std::string& path) {
+bool ConfigService::updateThemeVariantWallpaperOverride(
+    const std::optional<std::string>& connectorName, const std::string& path, ThemeMode variant
+) {
+  if (!m_config.wallpaper.themeAware || (variant != ThemeMode::Light && variant != ThemeMode::Dark)) {
+    return false;
+  }
+
+  const char* key = variant == ThemeMode::Light ? "wallpaper_light" : "wallpaper_dark";
+  auto* wallpaperTbl = ensureTable(m_overridesTable, "wallpaper");
+  if (connectorName.has_value() && !connectorName->empty()) {
+    bool alreadyMatches = false;
+    for (const auto& ovr : m_config.wallpaper.monitorOverrides) {
+      if (ovr.match == *connectorName) {
+        const auto& current = variant == ThemeMode::Light ? ovr.wallpaperLight : ovr.wallpaperDark;
+        alreadyMatches = current.has_value() && *current == path;
+        break;
+      }
+    }
+    if (!alreadyMatches) {
+      auto* monitorMapTbl = ensureTable(*wallpaperTbl, "monitor");
+      auto* monTbl = ensureTable(*monitorMapTbl, *connectorName);
+      monTbl->insert_or_assign(key, path);
+      return true;
+    }
+    return false;
+  }
+
+  bool updated = false;
+  const std::string& currentGlobal =
+      variant == ThemeMode::Light ? m_config.wallpaper.wallpaperLight : m_config.wallpaper.wallpaperDark;
+  if (currentGlobal != path) {
+    wallpaperTbl->insert_or_assign(key, path);
+    updated = true;
+  }
+  for (const auto& ovr : m_config.wallpaper.monitorOverrides) {
+    const auto& currentMon = variant == ThemeMode::Light ? ovr.wallpaperLight : ovr.wallpaperDark;
+    if (currentMon.has_value() && !currentMon->empty()) {
+      auto* monitorMapTbl = ensureTable(*wallpaperTbl, "monitor");
+      auto* monTbl = ensureTable(*monitorMapTbl, ovr.match);
+      monTbl->insert_or_assign(key, std::string{});
+      updated = true;
+    }
+  }
+  return updated;
+}
+
+void ConfigService::setWallpaperPath(
+    const std::optional<std::string>& connectorName, const std::string& path, std::optional<ThemeMode> syncThemeVariant
+) {
   if (m_overridesPath.empty()) {
     return;
   }
@@ -2292,6 +2342,12 @@ void ConfigService::setWallpaperPath(const std::optional<std::string>& connector
   const bool lastChanged = (m_lastWallpaperPath != path);
   if (lastChanged) {
     m_lastWallpaperPath = path;
+    changed = true;
+  }
+
+  const bool themeVariantChanged =
+      syncThemeVariant.has_value() && updateThemeVariantWallpaperOverride(connectorName, path, *syncThemeVariant);
+  if (themeVariantChanged) {
     changed = true;
   }
 
@@ -2321,7 +2377,14 @@ void ConfigService::setWallpaperPath(const std::optional<std::string>& connector
 
   if (m_wallpaperBatchDepth > 0) {
     m_wallpaperBatchDirty = true;
+    if (themeVariantChanged) {
+      m_wallpaperBatchReload = true;
+    }
     return;
+  }
+  if (themeVariantChanged) {
+    loadAll();
+    fireReloadCallbacks();
   }
   if (m_wallpaperChangeCallback) {
     m_wallpaperChangeCallback();
@@ -2638,7 +2701,7 @@ void ConfigService::setWallpaperFavoritePaletteSelection(std::string_view path, 
 
 void ConfigService::applyWallpaperSelection(
     const std::optional<std::string>& connectorName, const std::string& path, const WallpaperFavorite* applyTheme,
-    const std::vector<std::string>& allConnectors
+    const std::vector<std::string>& allConnectors, std::optional<ThemeMode> activeThemeVariant
 ) {
   if (m_overridesPath.empty()) {
     return;
@@ -2726,6 +2789,16 @@ void ConfigService::applyWallpaperSelection(
     changed = true;
     auto* lastTbl = ensureTable(*wallpaperTbl, "last");
     lastTbl->insert_or_assign("path", path);
+  }
+
+  std::optional<ThemeMode> effectiveVariant = activeThemeVariant;
+  if (applyTheme != nullptr
+      && applyTheme->themeMode.has_value()
+      && (*applyTheme->themeMode == ThemeMode::Light || *applyTheme->themeMode == ThemeMode::Dark)) {
+    effectiveVariant = applyTheme->themeMode;
+  }
+  if (effectiveVariant.has_value() && updateThemeVariantWallpaperOverride(connectorName, path, *effectiveVariant)) {
+    changed = true;
   }
 
   if (!changed) {

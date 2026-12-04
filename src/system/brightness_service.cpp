@@ -48,8 +48,10 @@
 #endif
 #include <sys/eventfd.h>
 #include <thread>
+#include <tuple>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -631,6 +633,12 @@ struct BrightnessService::Impl {
   BrightnessConfig activeConfig;
   LocationConfig locationConfig;
   ChangeCallback changeCallback;
+  std::unordered_map<std::string, SavedDisplayBrightness> initialBrightness;
+  UserBrightnessSavedCallback userBrightnessSavedCallback;
+  std::unordered_set<std::string> restoredInitialBrightness;
+  std::unordered_map<std::string, std::string> manualPhaseOverride;
+  std::unordered_set<std::string> pendingScheduledManualOverride;
+  std::optional<bool> lastObservedScheduleNight;
 
   std::vector<BrightnessDisplay> publicDisplays;
   std::vector<DisplayInternal> internals;
@@ -649,6 +657,7 @@ struct BrightnessService::Impl {
   // Time until the fastest fading display moves by one step; empty when no display is fading.
   std::optional<std::chrono::milliseconds> fadeStepDelay;
   bool scheduledWriteActive = false;
+  bool restoringInitialBrightness = false;
   std::optional<double> resolvedLatitude;
   std::optional<double> resolvedLongitude;
 
@@ -684,10 +693,14 @@ struct BrightnessService::Impl {
 
   Impl(
       SystemBus* systemBus, CompositorPlatform& compositorPlatform, BrightnessConfig config, LocationConfig location,
-      BrightnessDdcRetryDelays ddcRetryDelays, BrightnessScheduleTiming scheduleTiming, BrightnessClockFn clockFn
+      BrightnessDdcRetryDelays ddcRetryDelays, BrightnessScheduleTiming scheduleTiming, BrightnessClockFn clockFn,
+      std::unordered_map<std::string, SavedDisplayBrightness> initialSavedBrightness,
+      UserBrightnessSavedCallback onUserBrightnessSaved
   )
       : bus(systemBus), wayland(compositorPlatform.wayland()), platform(compositorPlatform),
-        activeConfig(std::move(config)), locationConfig(std::move(location)), retryDelays(ddcRetryDelays),
+        activeConfig(std::move(config)), locationConfig(std::move(location)),
+        initialBrightness(std::move(initialSavedBrightness)),
+        userBrightnessSavedCallback(std::move(onUserBrightnessSaved)), retryDelays(ddcRetryDelays),
         timing(scheduleTiming), clock(clockFn ? std::move(clockFn) : [] { return std::chrono::system_clock::now(); }) {
     setupPollFds();
     workerThread = std::thread([this] { workerLoop(); });
@@ -815,6 +828,7 @@ struct BrightnessService::Impl {
     // displays and the re-detect is async, so the new targets would only land on the next tick.
     auto stripScheduleValues = [](const BrightnessConfig& c) {
       BrightnessConfig copy = c;
+      copy.enableScheduledBrightness = false;
       copy.scheduledDayBrightness = 0.0F;
       copy.scheduledNightBrightness = 0.0F;
       for (auto& monitorOverride : copy.monitorOverrides) {
@@ -823,10 +837,39 @@ struct BrightnessService::Impl {
       }
       return copy;
     };
+    auto monitorScheduleTargets = [](const BrightnessConfig& c) {
+      std::vector<std::tuple<std::string, std::optional<float>, std::optional<float>>> out;
+      out.reserve(c.monitorOverrides.size());
+      for (const auto& ov : c.monitorOverrides) {
+        out.emplace_back(ov.match, ov.scheduledDayBrightness, ov.scheduledNightBrightness);
+      }
+      return out;
+    };
+    const BrightnessConfig previousConfig = activeConfig;
     const bool structureChanged = stripScheduleValues(activeConfig) != stripScheduleValues(config);
     activeConfig = config;
     locationConfig = location;
     lastScheduledBrightness.clear();
+    const bool scheduleToggledOn = !previousConfig.enableScheduledBrightness && activeConfig.enableScheduledBrightness;
+    const bool scheduleToggledOff = previousConfig.enableScheduledBrightness && !activeConfig.enableScheduledBrightness;
+    const bool scheduleTargetsChanged = activeConfig.scheduledDayBrightness != previousConfig.scheduledDayBrightness
+        || activeConfig.scheduledNightBrightness != previousConfig.scheduledNightBrightness
+        || monitorScheduleTargets(activeConfig) != monitorScheduleTargets(previousConfig);
+    if (scheduleToggledOn || scheduleTargetsChanged) {
+      manualPhaseOverride.clear();
+      pendingScheduledManualOverride.clear();
+    }
+    if (scheduleToggledOff) {
+      manualPhaseOverride.clear();
+      pendingScheduledManualOverride.clear();
+      for (const auto& display : internals) {
+        if (!display.pub.controllable) {
+          continue;
+        }
+        restoredInitialBrightness.insert(display.pub.id);
+        recordUserBrightness(display);
+      }
+    }
     if (structureChanged) {
       rebuildState(true);
     }
@@ -859,6 +902,7 @@ struct BrightnessService::Impl {
     updateSessionProxy();
     enumerateBacklights();
     rebuildPublic();
+    restoreManualInitialBrightness();
     scheduleDdcDetect();
 
     if (notify && oldPublic != publicDisplays && changeCallback) {
@@ -1234,16 +1278,15 @@ struct BrightnessService::Impl {
     }
   }
 
-  void setBrightness(DisplayInternal* display, float value) {
+  bool setBrightness(DisplayInternal* display, float value) {
     value = std::clamp(value, activeConfig.minimumBrightness, 1.0F);
     switch (display->backend) {
     case RuntimeBackend::Backlight:
-      setBacklightBrightness(*display, value);
-      break;
+      return setBacklightBrightness(*display, value);
     case RuntimeBackend::Ddcutil:
-      setDdcBrightness(*display, value);
-      break;
+      return setDdcBrightness(*display, value);
     }
+    return false;
   }
 
   void setBrightness(const std::string& displayId, float value) {
@@ -1256,14 +1299,20 @@ struct BrightnessService::Impl {
     if (display == nullptr) {
       return;
     }
-    setBrightness(display, value);
+    if (!setBrightness(display, value)) {
+      return;
+    }
     reanchorFade(*display);
+    recordUserBrightness(*display);
   }
 
   void setAllBrightness(float value) {
     for (auto& display : internals) {
-      setBrightness(&display, value);
+      if (!setBrightness(&display, value)) {
+        continue;
+      }
       reanchorFade(display);
+      recordUserBrightness(display);
     }
   }
 
@@ -1302,7 +1351,119 @@ struct BrightnessService::Impl {
     baselineBrightness.clear();
     fadeStarts.clear();
     lastScheduledBrightness.clear();
+    manualPhaseOverride.clear();
+    if (!activeConfig.enableScheduledBrightness) {
+      pendingScheduledManualOverride.clear();
+    }
+    lastObservedScheduleNight.reset();
     fadeStepDelay.reset();
+  }
+
+  bool scheduleHasUsableTiming() const {
+    if (day_night_schedule::isManualMode(locationConfig)) {
+      return true;
+    }
+    const auto coords = day_night_schedule::resolveCoordinates(locationConfig, resolvedLatitude, resolvedLongitude);
+    return coords.latitude.has_value() && coords.longitude.has_value();
+  }
+
+  // Per-monitor overrides ([brightness.monitor.<name>]) take precedence over the global targets.
+  float scheduledTargetFor(const DisplayInternal& display, bool day) const {
+    const float dayBright = activeConfig.scheduledDayBrightness;
+    const float nightBright = activeConfig.scheduledNightBrightness;
+    // sync_all_monitors promises one level for all displays: per-monitor schedule targets are ignored.
+    if (activeConfig.syncBrightnessOfAllMonitors) {
+      return day ? dayBright : nightBright;
+    }
+    const WaylandOutput* output = findOutputByConnector(wayland, display.connectorName);
+    for (const auto& monitorOverride : activeConfig.monitorOverrides) {
+      if (monitorOverride.match.empty()) {
+        continue;
+      }
+      const bool matches = output != nullptr ? outputMatchesSelector(monitorOverride.match, *output)
+                                             : monitorOverride.match == display.connectorName;
+      if (!matches) {
+        continue;
+      }
+      const std::optional<float>& value =
+          day ? monitorOverride.scheduledDayBrightness : monitorOverride.scheduledNightBrightness;
+      if (value.has_value()) {
+        return *value;
+      }
+    }
+    return day ? dayBright : nightBright;
+  }
+
+  float resolvedScheduledTargetFor(const DisplayInternal& display, bool destDay) const {
+    float target = scheduledTargetFor(display, destDay);
+    if (destDay) {
+      const auto it = baselineBrightness.find(display.pub.id);
+      if (it != baselineBrightness.end()) {
+        target = std::max(target, it->second);
+      }
+    }
+    return std::clamp(target, activeConfig.minimumBrightness, 1.0F);
+  }
+
+  void restoreManualInitialBrightness() {
+    if (activeConfig.enableScheduledBrightness || initialBrightness.empty()) {
+      return;
+    }
+    for (auto& display : internals) {
+      if (!display.pub.controllable || restoredInitialBrightness.contains(display.pub.id)) {
+        continue;
+      }
+      restoredInitialBrightness.insert(display.pub.id);
+      const auto it = initialBrightness.find(display.pub.id);
+      if (it == initialBrightness.end()) {
+        continue;
+      }
+      const float target = std::clamp(it->second.value, activeConfig.minimumBrightness, 1.0F);
+      if (sameRawLevel(display, display.pub.brightness, target)) {
+        continue;
+      }
+      restoringInitialBrightness = true;
+      (void)setBrightness(&display, target);
+      restoringInitialBrightness = false;
+    }
+  }
+
+  void recordUserBrightness(const DisplayInternal& display) {
+    if (scheduledWriteActive || restoringInitialBrightness || !display.pub.controllable) {
+      return;
+    }
+
+    restoredInitialBrightness.insert(display.pub.id);
+
+    std::string phase = "manual";
+    if (activeConfig.enableScheduledBrightness) {
+      if (scheduleHasUsableTiming()) {
+        const auto eval = day_night_schedule::evaluate(locationConfig, resolvedLatitude, resolvedLongitude, clock());
+        const bool transitioning = eval.untilBoundary < timing.halfFade;
+        if (transitioning) {
+          // Let the active fade ramp run without creating a steady-phase override or overwriting saved steady-phase
+          // state.
+          return;
+        }
+        phase = eval.night ? "night" : "day";
+        manualPhaseOverride[display.pub.id] = phase;
+        lastScheduledBrightness[display.pub.id] = resolvedScheduledTargetFor(display, !eval.night);
+        pendingScheduledManualOverride.erase(display.pub.id);
+      } else {
+        // Coordinates are still unresolved; keep this adjustment protected until the first schedule evaluation.
+        pendingScheduledManualOverride.insert(display.pub.id);
+      }
+    } else {
+      pendingScheduledManualOverride.erase(display.pub.id);
+    }
+
+    SavedDisplayBrightness saved{
+        .value = std::clamp(display.pub.brightness, activeConfig.minimumBrightness, 1.0F),
+        .phase = std::move(phase),
+    };
+    if (userBrightnessSavedCallback) {
+      userBrightnessSavedCallback(display.pub.id, saved);
+    }
   }
 
   void applyScheduledBrightnessIfNeeded() {
@@ -1313,52 +1474,25 @@ struct BrightnessService::Impl {
 
     const auto eval = day_night_schedule::evaluate(locationConfig, resolvedLatitude, resolvedLongitude, clock());
 
-    if (!day_night_schedule::isManualMode(locationConfig)) {
-      const auto coords = day_night_schedule::resolveCoordinates(locationConfig, resolvedLatitude, resolvedLongitude);
-      if (!coords.latitude.has_value() || !coords.longitude.has_value()) {
-        resetScheduleState();
-        return;
-      }
+    if (!scheduleHasUsableTiming()) {
+      resetScheduleState();
+      return;
     }
-
-    const float dayBright = activeConfig.scheduledDayBrightness;
-    const float nightBright = activeConfig.scheduledNightBrightness;
-
-    // Per-monitor overrides ([brightness.monitor.<name>]) take precedence over the global targets.
-    auto scheduledTargetFor = [&](const DisplayInternal& display, bool day) -> float {
-      // sync_all_monitors promises one level for all displays: per-monitor schedule targets are ignored.
-      if (activeConfig.syncBrightnessOfAllMonitors) {
-        return day ? dayBright : nightBright;
-      }
-      const WaylandOutput* output = findOutputByConnector(wayland, display.connectorName);
-      for (const auto& monitorOverride : activeConfig.monitorOverrides) {
-        if (monitorOverride.match.empty()) {
-          continue;
-        }
-        const bool matches = output != nullptr ? outputMatchesSelector(monitorOverride.match, *output)
-                                               : monitorOverride.match == display.connectorName;
-        if (!matches) {
-          continue;
-        }
-        const std::optional<float>& value =
-            day ? monitorOverride.scheduledDayBrightness : monitorOverride.scheduledNightBrightness;
-        if (value.has_value()) {
-          return *value;
-        }
-      }
-      return day ? dayBright : nightBright;
-    };
 
     auto halfFade = static_cast<float>(timing.halfFade.count());
     auto untilMs = static_cast<float>(eval.untilBoundary.count());
 
     const bool transitioning = untilMs < halfFade;
     const float progress = transitioning ? 1.0F - (untilMs / halfFade) : 0.0F;
+    const std::string currentPhase = eval.night ? "night" : "day";
 
     // Capture each display's level once per fade window so the ramp is linear from that point
     // Re-capture if the target phase flips mid-window, the new ramp then restarts from progress 0
     // Fades remember each display's level as the pre-schedule level to restore after sunrise
     if (transitioning) {
+      manualPhaseOverride.clear();
+      pendingScheduledManualOverride.clear();
+      lastObservedScheduleNight.reset();
       const bool phaseFlipped = fadeSnapshotCaptured && fadePhaseAtEntry != eval.night;
       if (!fadeSnapshotCaptured || phaseFlipped) {
         fadeSnapshotCaptured = true;
@@ -1377,6 +1511,10 @@ struct BrightnessService::Impl {
       fadeSnapshotCaptured = false;
       fadePhaseAtEntry = false;
       fadeStarts.clear();
+      if (lastObservedScheduleNight.has_value() && *lastObservedScheduleNight != eval.night) {
+        manualPhaseOverride.clear();
+      }
+      lastObservedScheduleNight = eval.night;
     }
 
     fadeStepDelay.reset();
@@ -1388,24 +1526,57 @@ struct BrightnessService::Impl {
       }
 
       const bool destDay = transitioning ? eval.night : !eval.night;
-      float target = scheduledTargetFor(display, destDay);
-      if (destDay) {
-        auto it = baselineBrightness.find(display.pub.id);
-        if (it != baselineBrightness.end()) {
-          target = std::max(target, it->second);
-        }
-      }
-      target = std::clamp(target, activeConfig.minimumBrightness, 1.0F);
+      const float target = resolvedScheduledTargetFor(display, destDay);
 
       if (!transitioning) {
+        if (!restoredInitialBrightness.contains(display.pub.id)) {
+          restoredInitialBrightness.insert(display.pub.id);
+          if (const auto initIt = initialBrightness.find(display.pub.id);
+              initIt != initialBrightness.end() && initIt->second.phase == currentPhase) {
+            const float restored = std::clamp(initIt->second.value, activeConfig.minimumBrightness, 1.0F);
+            manualPhaseOverride[display.pub.id] = currentPhase;
+            lastScheduledBrightness[display.pub.id] = target;
+            if (!sameRawLevel(display, display.pub.brightness, restored)) {
+              scheduledWriteActive = false;
+              restoringInitialBrightness = true;
+              (void)setBrightness(&display, restored);
+              restoringInitialBrightness = false;
+              scheduledWriteActive = true;
+            }
+            continue;
+          }
+        }
+
+        if (pendingScheduledManualOverride.erase(display.pub.id) > 0) {
+          manualPhaseOverride[display.pub.id] = currentPhase;
+          lastScheduledBrightness[display.pub.id] = target;
+          if (userBrightnessSavedCallback) {
+            userBrightnessSavedCallback(
+                display.pub.id,
+                SavedDisplayBrightness{
+                    .value = std::clamp(display.pub.brightness, activeConfig.minimumBrightness, 1.0F),
+                    .phase = currentPhase,
+                }
+            );
+          }
+          continue;
+        }
+
+        if (const auto ovrIt = manualPhaseOverride.find(display.pub.id);
+            ovrIt != manualPhaseOverride.end() && ovrIt->second == currentPhase) {
+          continue;
+        }
+
         const auto applied = lastScheduledBrightness.find(display.pub.id);
         if (applied != lastScheduledBrightness.end() && applied->second == target) {
           continue;
         }
         lastScheduledBrightness[display.pub.id] = target;
-        setBrightness(&display, target);
+        (void)setBrightness(&display, target);
         continue;
       }
+
+      restoredInitialBrightness.insert(display.pub.id);
 
       // Displays joining mid-fade (hotplug) ramp from their current level over the remaining window.
       auto startIt = fadeStarts.find(display.pub.id);
@@ -1433,12 +1604,12 @@ struct BrightnessService::Impl {
       if (sameRawLevel(display, display.pub.brightness, value)) {
         continue;
       }
-      setBrightness(&display, value);
+      (void)setBrightness(&display, value);
     }
     scheduledWriteActive = false;
   }
 
-  void setBacklightBrightness(DisplayInternal& display, float value) {
+  bool setBacklightBrightness(DisplayInternal& display, float value) {
     const auto rawValue = static_cast<std::uint32_t>(std::round(value * static_cast<float>(display.maxRaw)));
     const std::string& backlightName =
         display.backlightDevice.name.empty() ? display.pub.id : display.backlightDevice.name;
@@ -1452,13 +1623,13 @@ struct BrightnessService::Impl {
         if (changeCallback) {
           changeCallback();
         }
-        return;
+        return true;
       } catch (const sdbus::Error& e) {
         kLog.warn("SetBrightness failed for '{}' via '{}': {}", display.pub.id, backlightName, e.what());
       }
     }
     if (!ActiveBacklightBackend::writeRawBrightness(display.backlightDevice, rawValue)) {
-      return;
+      return false;
     }
     std::optional<float> actual;
     if (!display.backlightDevice.discreteLevels.empty()) {
@@ -1470,13 +1641,14 @@ struct BrightnessService::Impl {
     if (changeCallback) {
       changeCallback();
     }
+    return true;
   }
 
-  void setDdcBrightness(DisplayInternal& display, float value) {
+  bool setDdcBrightness(DisplayInternal& display, float value) {
     const auto now = std::chrono::steady_clock::now();
     if (display.quarantined && now < display.cooldownUntil) {
       kLog.debug("ddcutil write skipped for '{}' during cooldown", display.pub.id);
-      return;
+      return false;
     }
 
     ++display.ddcWriteEpoch;
@@ -1501,6 +1673,7 @@ struct BrightnessService::Impl {
     pendingWrites[display.pub.id] = job;
     pendingRefreshes.erase(display.pub.id);
     workerCv.notify_all();
+    return true;
   }
 
   void queueDdcRefreshes() {
@@ -1831,6 +2004,7 @@ struct BrightnessService::Impl {
 
     rebuildPublic();
     retryDdcDiscovery();
+    restoreManualInitialBrightness();
     runSchedule();
     return oldPublic != publicDisplays;
   }
@@ -1943,9 +2117,14 @@ struct BrightnessService::Impl {
 
 BrightnessService::BrightnessService(
     SystemBus* bus, CompositorPlatform& platform, const BrightnessConfig& config, const LocationConfig& location,
-    BrightnessDdcRetryDelays retryDelays, BrightnessScheduleTiming timing, BrightnessClockFn clockFn
+    BrightnessDdcRetryDelays retryDelays, BrightnessScheduleTiming timing, BrightnessClockFn clockFn,
+    std::unordered_map<std::string, SavedDisplayBrightness> initialBrightness,
+    UserBrightnessSavedCallback onUserBrightnessSaved
 )
-    : m_impl(new Impl(bus, platform, config, location, retryDelays, timing, std::move(clockFn))) {
+    : m_impl(new Impl(
+          bus, platform, config, location, retryDelays, timing, std::move(clockFn), std::move(initialBrightness),
+          std::move(onUserBrightnessSaved)
+      )) {
   m_impl->rebuildState(false);
   m_impl->runSchedule();
 }
@@ -2184,7 +2363,15 @@ void BrightnessService::registerIpc(IpcService& ipc, const std::function<void(Ba
 
 void BrightnessService::setChangeCallback(ChangeCallback callback) { m_impl->changeCallback = std::move(callback); }
 
+void BrightnessService::setUserBrightnessSavedCallback(UserBrightnessSavedCallback callback) {
+  m_impl->userBrightnessSavedCallback = std::move(callback);
+}
+
 bool BrightnessService::lastChangeWasScheduled() const noexcept { return m_impl->scheduledWriteActive; }
+
+bool BrightnessService::lastChangeSuppressesOsd() const noexcept {
+  return m_impl->scheduledWriteActive || m_impl->restoringInitialBrightness;
+}
 
 int BrightnessService::watchFd() const noexcept {
   return m_impl->pollMuxFd >= 0 ? m_impl->pollMuxFd : m_impl->m_inotify.fd();

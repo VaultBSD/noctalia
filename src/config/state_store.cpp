@@ -5,6 +5,7 @@
 #include "util/file_utils.h"
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <sstream>
 #include <utility>
@@ -46,9 +47,40 @@ namespace {
       kLog.warn("failed to secure {}: {}", path.string(), ec.message());
     }
   }
+
+  const toml::node* findStateNode(const toml::table& state, std::string_view owner, std::string_view key) {
+    if (!validStateIdentifier(owner) || !validStateIdentifier(key)) {
+      kLog.warn("invalid state key {}.{}", owner, key);
+      return nullptr;
+    }
+
+    const auto* table = state[owner].as_table();
+    if (table == nullptr) {
+      if (state.contains(owner)) {
+        kLog.warn("state owner {} is not a table", owner);
+      }
+      return nullptr;
+    }
+
+    return table->get(key);
+  }
 } // namespace
 
 StateStore::StateStore(std::filesystem::path path) : m_path(std::move(path)) {}
+
+std::string StateStore::encodeKey(std::string_view prefix, std::string_view raw, std::string_view suffix) {
+  static constexpr char kHex[] = "0123456789abcdef";
+  std::string out;
+  out.reserve(prefix.size() + raw.size() * 2U + suffix.size());
+  out.append(prefix);
+  for (const char rawCh : raw) {
+    const auto ch = static_cast<unsigned char>(rawCh);
+    out.push_back(kHex[(ch >> 4U) & 0x0FU]);
+    out.push_back(kHex[ch & 0x0FU]);
+  }
+  out.append(suffix);
+  return out;
+}
 
 void StateStore::setPath(std::filesystem::path path) { m_path = std::move(path); }
 
@@ -101,6 +133,32 @@ std::optional<bool> StateStore::boolValue(std::string_view owner, std::string_vi
   }
 
   kLog.warn("state value {}.{} is not a bool", owner, key);
+  return std::nullopt;
+}
+
+std::optional<std::int64_t> StateStore::intValue(std::string_view owner, std::string_view key) const {
+  const auto* node = findStateNode(m_state, owner, key);
+  if (node == nullptr) {
+    return std::nullopt;
+  }
+  if (const auto* intNode = node->as_integer()) {
+    return intNode->get();
+  }
+
+  kLog.warn("state value {}.{} is not an int", owner, key);
+  return std::nullopt;
+}
+
+std::optional<double> StateStore::doubleValue(std::string_view owner, std::string_view key) const {
+  const auto* node = findStateNode(m_state, owner, key);
+  if (node == nullptr) {
+    return std::nullopt;
+  }
+  if (auto value = node->value<double>(); value.has_value() && std::isfinite(*value)) {
+    return value;
+  }
+
+  kLog.warn("state value {}.{} is not a finite double", owner, key);
   return std::nullopt;
 }
 
@@ -204,6 +262,66 @@ bool StateStore::setBool(std::string_view owner, std::string_view key, bool valu
 
   table->insert_or_assign(key, value);
   if (!write()) {
+    kLog.warn("failed to write {}", m_path.string());
+    return false;
+  }
+  return true;
+}
+
+bool StateStore::setInt(std::string_view owner, std::string_view key, std::int64_t value) {
+  if (m_path.empty()) {
+    return false;
+  }
+  if (!validStateIdentifier(owner) || !validStateIdentifier(key)) {
+    kLog.warn("invalid state key {}.{}", owner, key);
+    return false;
+  }
+
+  auto previous = m_state;
+  auto* table = ensureTable(m_state, owner);
+  if (table == nullptr) {
+    return false;
+  }
+
+  if (const auto* existing = (*table)[key].as_integer(); existing != nullptr && existing->get() == value) {
+    return true;
+  }
+
+  table->insert_or_assign(key, value);
+  if (!write()) {
+    m_state = std::move(previous);
+    kLog.warn("failed to write {}", m_path.string());
+    return false;
+  }
+  return true;
+}
+
+bool StateStore::setDouble(std::string_view owner, std::string_view key, double value) {
+  if (m_path.empty()) {
+    return false;
+  }
+  if (!std::isfinite(value)) {
+    kLog.warn("refusing non-finite double state value for {}.{}", owner, key);
+    return false;
+  }
+  if (!validStateIdentifier(owner) || !validStateIdentifier(key)) {
+    kLog.warn("invalid state key {}.{}", owner, key);
+    return false;
+  }
+
+  auto previous = m_state;
+  auto* table = ensureTable(m_state, owner);
+  if (table == nullptr) {
+    return false;
+  }
+
+  if (const auto* existing = (*table)[key].as_floating_point(); existing != nullptr && existing->get() == value) {
+    return true;
+  }
+
+  table->insert_or_assign(key, value);
+  if (!write()) {
+    m_state = std::move(previous);
     kLog.warn("failed to write {}", m_path.string());
     return false;
   }

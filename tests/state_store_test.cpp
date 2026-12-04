@@ -3,8 +3,11 @@
 #include "tests/test_check.h"
 
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 
 namespace {
@@ -245,11 +248,74 @@ namespace {
     TEST_CHECK(targetMode == ownerOnlyMode());
   }
 
+  void numericStateRoundTripsAndValidation() {
+    const auto dir = uniqueTestDir();
+    const auto path = dir / "state.toml";
+    std::filesystem::remove_all(dir);
+
+    StateStore store(path);
+    store.load();
+
+    TEST_CHECK(!store.intValue("power", "charge_end_threshold").has_value());
+    TEST_CHECK(!store.doubleValue("brightness", "level").has_value());
+
+    TEST_CHECK(store.setInt("power", "charge_end_threshold", 80));
+    TEST_CHECK(store.setDouble("brightness", "level", 0.45));
+
+    // Non-finite doubles must be rejected without modifying persisted state.
+    TEST_CHECK(!store.setDouble("brightness", "level", std::numeric_limits<double>::quiet_NaN()));
+    TEST_CHECK(!store.setDouble("brightness", "level", std::numeric_limits<double>::infinity()));
+    TEST_CHECK(!store.setDouble("brightness", "level", -std::numeric_limits<double>::infinity()));
+
+    // Invalid identifiers (raw connector names) are rejected cleanly.
+    TEST_CHECK(!store.setDouble("brightness", "eDP-1", 0.5));
+    TEST_CHECK(!store.setDouble("brightness", "HDMI-A-1", 0.5));
+
+    // Hex-encoded connector keys work for any connector name (uppercase, hyphens, underscores).
+    const std::string edpKey = StateStore::encodeKey("d_", "eDP-1", "_level");
+    const std::string hdmiKey = StateStore::encodeKey("d_", "HDMI-A-1", "_level");
+    const std::string dpKey = StateStore::encodeKey("d_", "DP-2", "_level");
+    TEST_CHECK(edpKey != hdmiKey);
+    TEST_CHECK(edpKey != StateStore::encodeKey("d_", "eDP_1", "_level"));
+    TEST_CHECK(store.setDouble("brightness", edpKey, 0.45));
+    TEST_CHECK(store.setDouble("brightness", hdmiKey, 0.72));
+    TEST_CHECK(store.setDouble("brightness", dpKey, 1.0));
+    TEST_CHECK(store.setString("brightness", StateStore::encodeKey("d_", "eDP-1", "_phase"), "day"));
+    TEST_CHECK(store.setString("brightness", StateStore::encodeKey("d_", "HDMI-A-1", "_phase"), "night"));
+
+    StateStore loaded(path);
+    loaded.load();
+    TEST_CHECK(loaded.intValue("power", "charge_end_threshold") == std::int64_t{80});
+    TEST_CHECK(std::abs(loaded.doubleValue("brightness", "level").value_or(-1.0) - 0.45) < 1e-9);
+    TEST_CHECK(std::abs(loaded.doubleValue("brightness", edpKey).value_or(-1.0) - 0.45) < 1e-9);
+    TEST_CHECK(std::abs(loaded.doubleValue("brightness", hdmiKey).value_or(-1.0) - 0.72) < 1e-9);
+    TEST_CHECK(std::abs(loaded.doubleValue("brightness", dpKey).value_or(-1.0) - 1.0) < 1e-9);
+    TEST_CHECK(loaded.stringValue("brightness", StateStore::encodeKey("d_", "eDP-1", "_phase")) == "day");
+    TEST_CHECK(loaded.stringValue("brightness", StateStore::encodeKey("d_", "HDMI-A-1", "_phase")) == "night");
+
+    // Wrong types: float/string are not read as int, bool/string are not read as double.
+    TEST_CHECK(!loaded.intValue("brightness", "level").has_value());
+    TEST_CHECK(loaded.setString("power", "not_int", "80"));
+    TEST_CHECK(!loaded.intValue("power", "not_int").has_value());
+    TEST_CHECK(!loaded.doubleValue("power", "not_int").has_value());
+
+    // IO failure rolls back in-memory state.
+    std::filesystem::remove(path);
+    std::filesystem::create_directory(path);
+    TEST_CHECK(!loaded.setInt("power", "charge_end_threshold", 90));
+    TEST_CHECK(loaded.intValue("power", "charge_end_threshold") == std::int64_t{80});
+    TEST_CHECK(!loaded.setDouble("brightness", edpKey, 0.99));
+    TEST_CHECK(std::abs(loaded.doubleValue("brightness", edpKey).value_or(-1.0) - 0.45) < 1e-9);
+
+    std::filesystem::remove_all(dir);
+  }
+
 } // namespace
 
 int main() {
   stringArraysRoundTripAndRejectInvalidState();
   boolStateRoundTrips();
+  numericStateRoundTripsAndValidation();
   stateFileIsOwnerOnlyOnCreate();
   stateLoadTightensExistingFile();
   wrongTypeIsNotReadAsBool();

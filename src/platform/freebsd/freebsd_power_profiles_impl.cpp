@@ -216,11 +216,13 @@ bool FreebsdPowerProfilesImpl::setChargeEndThreshold(std::uint32_t percent) {
             kLog.warn("charge limit change failed end={} err={}", percent, err->what());
             next.operationError =
                 isAuthorizationError(*err) ? PowerChargeLimitError::PermissionDenied : PowerChargeLimitError::Failed;
+            applyChargeLimitState(next);
           } else {
             next.endThreshold = percent;
             next.operationError = PowerChargeLimitError::None;
+            applyChargeLimitState(next);
+            notifyChargeLimitChanged(percent);
           }
-          applyChargeLimitState(next);
           refreshChargeLimit();
         });
   } catch (const sdbus::Error& e) {

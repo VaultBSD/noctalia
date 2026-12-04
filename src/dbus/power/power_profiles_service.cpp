@@ -178,9 +178,19 @@ UpowerPowerProfilesImpl::~UpowerPowerProfilesImpl() { m_lifetimeToken.reset(); }
 
 void UpowerPowerProfilesImpl::setChangeCallback(ChangeCallback callback) { m_changeCallback = std::move(callback); }
 
+void UpowerPowerProfilesImpl::setChargeLimitChangeCallback(ChargeLimitChangeCallback callback) {
+  m_chargeLimitChangeCallback = std::move(callback);
+}
+
 void UpowerPowerProfilesImpl::notifyStateChanged() {
   if (m_changeCallback) {
     m_changeCallback(m_state, PowerProfilesChangeOrigin::External);
+  }
+}
+
+void UpowerPowerProfilesImpl::notifyChargeLimitChanged(std::uint32_t endThreshold) {
+  if (m_chargeLimitChangeCallback) {
+    m_chargeLimitChangeCallback(endThreshold);
   }
 }
 

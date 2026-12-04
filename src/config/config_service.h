@@ -78,6 +78,8 @@ public:
   );
   bool shouldRunSetupWizard() const;
   std::optional<bool> stateBool(std::string_view owner, std::string_view key) const;
+  std::optional<std::int64_t> stateInt(std::string_view owner, std::string_view key) const;
+  std::optional<double> stateDouble(std::string_view owner, std::string_view key) const;
   bool stateOwnerValid(std::string_view owner) const;
   bool stateContains(std::string_view owner, std::string_view key) const;
   const std::string& stateParseError() const noexcept { return m_stateStore.parseError(); }
@@ -103,7 +105,10 @@ public:
   std::string getPaletteWallpaperPath() const;
   // Greeter sync fallback when no monitor-specific path is chosen.
   std::string getGreeterSyncWallpaperPath() const;
-  void setWallpaperPath(const std::optional<std::string>& connectorName, const std::string& path);
+  void setWallpaperPath(
+      const std::optional<std::string>& connectorName, const std::string& path,
+      std::optional<ThemeMode> syncThemeVariant = std::nullopt
+  );
   void setWallpaperChangeCallback(ChangeCallback callback);
 
   const std::vector<WallpaperFavorite>& wallpaperFavorites() const noexcept;
@@ -116,7 +121,7 @@ public:
   void setWallpaperFavoritePaletteSelection(std::string_view path, std::string_view value);
   void applyWallpaperSelection(
       const std::optional<std::string>& connectorName, const std::string& path, const WallpaperFavorite* applyTheme,
-      const std::vector<std::string>& allConnectors
+      const std::vector<std::string>& allConnectors, std::optional<ThemeMode> activeThemeVariant = std::nullopt
   );
 
   // Add/remove a plugin id ("author/plugin") from the effective [plugins].enabled
@@ -144,6 +149,8 @@ public:
   bool setLockscreenWidgetsState(const LockscreenWidgetsConfig& lockscreenWidgets);
   // Persist app-owned UI/runtime state to state.toml. This does not affect Config reloads.
   bool setStateBool(std::string_view owner, std::string_view key, bool value);
+  bool setStateInt(std::string_view owner, std::string_view key, std::int64_t value);
+  bool setStateDouble(std::string_view owner, std::string_view key, double value);
   bool setStateString(std::string_view owner, std::string_view key, std::string_view value);
   bool clearStateOwner(std::string_view owner);
   bool markSetupWizardCompleted();
@@ -249,6 +256,9 @@ private:
   void extractWallpaperFromOverrides();
   void extractWallpaperFromTable(const toml::table& table);
   void syncWallpaperFavoritesToOverridesTable();
+  bool updateThemeVariantWallpaperOverride(
+      const std::optional<std::string>& connectorName, const std::string& path, ThemeMode variant
+  );
   bool hasConfiguredWallpaper() const;
   std::string fallbackWallpaperPath() const;
 
@@ -321,6 +331,7 @@ private:
   std::string m_lastMutationError;
   int m_wallpaperBatchDepth = 0;
   bool m_wallpaperBatchDirty = false;
+  bool m_wallpaperBatchReload = false;
 
   ChangeCallback m_wallpaperChangeCallback;
   struct ReloadSubscriber {

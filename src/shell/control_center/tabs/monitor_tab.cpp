@@ -4,9 +4,11 @@
 #include "i18n/i18n.h"
 #include "render/core/renderer.h"
 #include "shell/panel/panel_button_style.h"
+#include "shell/panel/panel_manager.h"
 #include "system/brightness_service.h"
 #include "ui/builders.h"
 #include "ui/controls/scroll_view.h"
+#include "ui/controls/toggle.h"
 #include "ui/palette.h"
 
 #include <algorithm>
@@ -64,6 +66,20 @@ namespace {
     return std::to_string(static_cast<int>(std::round(brightness * 100.0F))) + "%";
   }
 
+  std::string formatAutoBrightnessSubtitle(const BrightnessConfig& config) {
+    if (!config.enableScheduledBrightness) {
+      return i18n::tr("control-center.display.auto-brightness.manual");
+    }
+    const int dayPercent =
+        static_cast<int>(std::lround(std::clamp(config.scheduledDayBrightness, 0.0F, 1.0F) * 100.0F));
+    const int nightPercent =
+        static_cast<int>(std::lround(std::clamp(config.scheduledNightBrightness, 0.0F, 1.0F) * 100.0F));
+    return i18n::tr(
+        "control-center.display.auto-brightness.schedule-summary", "day", std::to_string(dayPercent), "night",
+        std::to_string(nightPercent)
+    );
+  }
+
 } // namespace
 
 MonitorTab::MonitorTab(BrightnessService* brightness, ConfigService* config)
@@ -77,6 +93,51 @@ std::unique_ptr<Flex> MonitorTab::create() {
       .align = FlexAlign::Stretch,
       .gap = Style::spaceMd * scale,
   });
+
+  if (m_configService != nullptr) {
+    const auto& brightnessConfig = m_configService->config().brightness;
+    auto autoCard = ui::column({
+        .out = &m_autoBrightnessCard,
+        .configure = [scale, opacity = panelCardOpacity()](Flex& section) {
+          applySectionCardStyle(section, scale, opacity);
+        },
+    });
+    auto autoRow = ui::row(
+        {.align = FlexAlign::Center, .gap = Style::spaceSm * scale},
+        ui::column(
+            {.align = FlexAlign::Stretch, .gap = Style::spaceXs * 0.5F * scale, .flexGrow = 1.0F},
+            ui::label({
+                .out = &m_autoBrightnessTitle,
+                .text = i18n::tr("control-center.display.auto-brightness.label"),
+                .fontSize = Style::fontSizeBody * scale,
+                .fontWeight = FontWeight::Bold,
+                .color = colorSpecFromRole(ColorRole::OnSurface),
+            }),
+            ui::label({
+                .out = &m_autoBrightnessSubtitle,
+                .text = formatAutoBrightnessSubtitle(brightnessConfig),
+                .fontSize = Style::fontSizeCaption * scale,
+                .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+            })
+        ),
+        ui::toggle({
+            .out = &m_autoBrightnessToggle,
+            .checkedImmediate = brightnessConfig.enableScheduledBrightness,
+            .toggleSize = ToggleSize::Medium,
+            .scale = scale,
+            .onChange = [this](bool checked) {
+              if (m_syncingAutoBrightnessToggle || m_configService == nullptr) {
+                return;
+              }
+              (void)m_configService->setOverride({"brightness", "enable_scheduled_brightness"}, checked);
+              syncAutoBrightnessCard();
+              PanelManager::instance().refresh();
+            },
+        })
+    );
+    autoCard->addChild(std::move(autoRow));
+    tab->addChild(std::move(autoCard));
+  }
 
   auto cardsScroll = ui::scrollView({
       .out = &m_cardsScroll,
@@ -142,6 +203,24 @@ void MonitorTab::syncHeaderActions() {
   }
 }
 
+void MonitorTab::syncAutoBrightnessCard() {
+  if (m_configService == nullptr) {
+    return;
+  }
+  const auto& cfg = m_configService->config().brightness;
+  if (m_autoBrightnessToggle != nullptr && m_autoBrightnessToggle->checked() != cfg.enableScheduledBrightness) {
+    m_syncingAutoBrightnessToggle = true;
+    m_autoBrightnessToggle->setChecked(cfg.enableScheduledBrightness);
+    m_syncingAutoBrightnessToggle = false;
+  }
+  if (m_autoBrightnessSubtitle != nullptr) {
+    const std::string subtitle = formatAutoBrightnessSubtitle(cfg);
+    if (m_autoBrightnessSubtitle->text() != subtitle) {
+      m_autoBrightnessSubtitle->setText(subtitle);
+    }
+  }
+}
+
 void MonitorTab::setActive(bool active) {
   const bool becameActive = active && !m_active;
   m_active = active;
@@ -154,12 +233,17 @@ void MonitorTab::onClose() {
   flushPendingBrightness(true);
   m_debounceTimer.stop();
   m_rootLayout = nullptr;
+  m_autoBrightnessCard = nullptr;
+  m_autoBrightnessTitle = nullptr;
+  m_autoBrightnessSubtitle = nullptr;
+  m_autoBrightnessToggle = nullptr;
   m_emptyState = nullptr;
   m_cardsScroll = nullptr;
   m_cardsLayout = nullptr;
   m_rescanButton = nullptr;
   m_cards.clear();
   m_lastDisplayListKey.clear();
+  m_syncingAutoBrightnessToggle = false;
 }
 
 bool MonitorTab::dragging() const noexcept {
@@ -173,12 +257,26 @@ void MonitorTab::doLayout(Renderer& renderer, float contentWidth, float bodyHeig
     return;
   }
 
+  syncAutoBrightnessCard();
   rebuildCards(renderer);
 
   m_rootLayout->setSize(contentWidth, bodyHeight);
   m_rootLayout->layout(renderer);
 
   const float scale = contentScale();
+  if (m_autoBrightnessCard != nullptr) {
+    const float autoInnerWidth = std::max(1.0F, contentWidth - Style::spaceMd * scale * 2.0F);
+    const float toggleWidth = m_autoBrightnessToggle != nullptr ? m_autoBrightnessToggle->width() : 0.0F;
+    const float autoTextMaxWidth = std::max(1.0F, autoInnerWidth - toggleWidth - Style::spaceSm * scale);
+    if (m_autoBrightnessTitle != nullptr) {
+      m_autoBrightnessTitle->setMaxLines(1);
+      m_autoBrightnessTitle->setMaxWidth(autoTextMaxWidth);
+    }
+    if (m_autoBrightnessSubtitle != nullptr) {
+      m_autoBrightnessSubtitle->setMaxLines(1);
+      m_autoBrightnessSubtitle->setMaxWidth(autoTextMaxWidth);
+    }
+  }
   const float cardWidth =
       std::max(1.0F, m_cardsScroll != nullptr ? m_cardsScroll->contentViewportWidth() : contentWidth);
   const float cardInnerWidth = std::max(1.0F, cardWidth - Style::spaceMd * scale * 2.0F);
@@ -202,11 +300,15 @@ void MonitorTab::doLayout(Renderer& renderer, float contentWidth, float bodyHeig
 }
 
 void MonitorTab::doUpdate(Renderer& renderer) {
+  syncAutoBrightnessCard();
   rebuildCards(renderer);
 
   syncHeaderActions();
 
   if (m_brightness == nullptr) {
+    if (m_rootLayout != nullptr && m_rootLayout->layoutDirty()) {
+      m_rootLayout->layout(renderer);
+    }
     return;
   }
 
@@ -247,7 +349,8 @@ void MonitorTab::doUpdate(Renderer& renderer) {
         && now < m_ignoreStateUntil
         && std::abs(display->brightness - m_lastSentBrightness) > 0.02F;
 
-    const float minBrightness = m_configService->config().brightness.minimumBrightness;
+    const float minBrightness =
+        m_configService != nullptr ? m_configService->config().brightness.minimumBrightness : 0.0F;
     const float displayedBrightness = std::clamp(
         isPending ? m_pendingBrightness : (holdState ? m_lastSentBrightness : display->brightness), minBrightness, 1.0F
     );
@@ -263,6 +366,9 @@ void MonitorTab::doUpdate(Renderer& renderer) {
       card.lastBrightness = displayedBrightness;
     }
     card.lastControllable = true;
+  }
+  if (m_rootLayout != nullptr && m_rootLayout->layoutDirty()) {
+    m_rootLayout->layout(renderer);
   }
 }
 
@@ -353,7 +459,8 @@ void MonitorTab::rebuildCards(Renderer& /*renderer*/) {
     );
 
     const std::string displayId = display.id;
-    const float minBrightness = m_configService->config().brightness.minimumBrightness;
+    const float minBrightness =
+        m_configService != nullptr ? m_configService->config().brightness.minimumBrightness : 0.0F;
     Slider* sliderPtr = nullptr;
     auto slider = ui::slider({
         .out = &sliderPtr,

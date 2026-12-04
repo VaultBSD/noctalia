@@ -1,7 +1,9 @@
 #include "config/config_service.h"
 #include "config/config_types.h"
 #include "core/files/resource_paths.h"
+#include "shell/wallpaper/wallpaper_paths.h"
 #include "tests/test_check.h"
+#include "wayland/wayland_connection.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -242,6 +244,112 @@ namespace {
     std::filesystem::remove_all(root);
   }
 
+  void checkResolveThemeVariantWallpaper() {
+    WallpaperConfig wp;
+    wp.themeAware = true;
+    wp.wallpaperLight = "/tmp/global-light.png";
+    wp.wallpaperDark = "/tmp/global-dark.png";
+
+    WaylandOutput dp1;
+    dp1.connectorName = "DP-1";
+    WaylandOutput dp2;
+    dp2.connectorName = "DP-2";
+
+    TEST_CHECK(wallpaper::resolveThemeVariantWallpaper(wp, nullptr, ThemeMode::Light) == "/tmp/global-light.png");
+    TEST_CHECK(wallpaper::resolveThemeVariantWallpaper(wp, nullptr, ThemeMode::Dark) == "/tmp/global-dark.png");
+    TEST_CHECK(wallpaper::resolveThemeVariantWallpaper(wp, nullptr, ThemeMode::Auto).empty());
+    TEST_CHECK(wallpaper::resolveThemeVariantWallpaper(wp, &dp1, ThemeMode::Light) == "/tmp/global-light.png");
+
+    WallpaperMonitorOverride ovr;
+    ovr.match = "DP-1";
+    ovr.wallpaperLight = std::string("/tmp/dp1-light.png");
+    ovr.wallpaperDark = std::string(""); // empty falls back to global
+    wp.monitorOverrides.push_back(ovr);
+
+    TEST_CHECK(wallpaper::resolveThemeVariantWallpaper(wp, &dp1, ThemeMode::Light) == "/tmp/dp1-light.png");
+    TEST_CHECK(wallpaper::resolveThemeVariantWallpaper(wp, &dp1, ThemeMode::Dark) == "/tmp/global-dark.png");
+    TEST_CHECK(wallpaper::resolveThemeVariantWallpaper(wp, &dp2, ThemeMode::Light) == "/tmp/global-light.png");
+  }
+
+  void checkThemeAwareWallpaperSelectionAndEnvExpansion() {
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / ("noctalia-wallpaper-theme-aware-" + std::to_string(::getpid()));
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / "config" / "noctalia");
+    std::filesystem::create_directories(root / "state" / "noctalia");
+    std::filesystem::create_directories(root / "data");
+    ::setenv("NOCTALIA_CONFIG_HOME", (root / "config").c_str(), 1);
+    ::setenv("NOCTALIA_STATE_HOME", (root / "state").c_str(), 1);
+    ::setenv("NOCTALIA_DATA_HOME", (root / "data").c_str(), 1);
+    ::setenv("NOCTALIA_WP_TEST", "/tmp/wp-root", 1);
+
+    {
+      std::ofstream out(root / "config" / "noctalia" / "config.toml", std::ios::trunc);
+      out << "[wallpaper]\n"
+             "enabled = true\n"
+             "theme_aware = true\n"
+             "wallpaper_light = \"$NOCTALIA_WP_TEST/light.png\"\n"
+             "wallpaper_dark = \"$NOCTALIA_WP_TEST/dark.png\"\n\n"
+             "[wallpaper.monitor.DP-1]\n"
+             "wallpaper_light = \"/tmp/dp1-light.png\"\n";
+    }
+
+    ConfigService config;
+    TEST_CHECK(config.config().wallpaper.themeAware);
+    TEST_CHECK(config.config().wallpaper.wallpaperLight == "/tmp/wp-root/light.png");
+    TEST_CHECK(config.config().wallpaper.wallpaperDark == "/tmp/wp-root/dark.png");
+
+    // Picking a wallpaper for DP-1 in Light mode updates DP-1's wallpaper_light only.
+    config.applyWallpaperSelection("DP-1", "/tmp/dp1-picked-light.png", nullptr, {"DP-1", "DP-2"}, ThemeMode::Light);
+    TEST_CHECK(config.getWallpaperPath("DP-1") == "/tmp/dp1-picked-light.png");
+    TEST_CHECK(config.config().wallpaper.wallpaperLight == "/tmp/wp-root/light.png");
+    TEST_CHECK(config.config().wallpaper.wallpaperDark == "/tmp/wp-root/dark.png");
+    TEST_CHECK(!config.config().wallpaper.monitorOverrides.empty());
+    TEST_CHECK(
+        config.config().wallpaper.monitorOverrides[0].wallpaperLight
+        == std::optional<std::string>{"/tmp/dp1-picked-light.png"}
+    );
+
+    // Picking a wallpaper globally in Dark mode updates wallpaper_dark without touching wallpaper_light.
+    config.applyWallpaperSelection(
+        std::nullopt, "/tmp/global-picked-dark.png", nullptr, {"DP-1", "DP-2"}, ThemeMode::Dark
+    );
+    TEST_CHECK(config.config().wallpaper.wallpaperDark == "/tmp/global-picked-dark.png");
+    TEST_CHECK(config.config().wallpaper.wallpaperLight == "/tmp/wp-root/light.png");
+
+    // Picking globally in Light mode updates wallpaper_light and clears per-monitor override shadowing.
+    config.applyWallpaperSelection(
+        std::nullopt, "/tmp/global-picked-light.png", nullptr, {"DP-1", "DP-2"}, ThemeMode::Light
+    );
+    TEST_CHECK(config.config().wallpaper.wallpaperLight == "/tmp/global-picked-light.png");
+    TEST_CHECK(config.config().wallpaper.monitorOverrides[0].wallpaperLight == std::optional<std::string>{""});
+
+    // setWallpaperPath without syncThemeVariant does NOT overwrite wallpaper_light/wallpaper_dark.
+    config.setWallpaperPath(std::nullopt, "/tmp/auto-rotated.png");
+    config.forceReload();
+    TEST_CHECK(config.config().wallpaper.wallpaperLight == "/tmp/global-picked-light.png");
+    TEST_CHECK(config.config().wallpaper.wallpaperDark == "/tmp/global-picked-dark.png");
+
+    // setWallpaperPath with syncThemeVariant updates the matching variant.
+    config.setWallpaperPath(std::nullopt, "/tmp/ipc-dark.png", ThemeMode::Dark);
+    TEST_CHECK(config.config().wallpaper.wallpaperDark == "/tmp/ipc-dark.png");
+    TEST_CHECK(config.config().wallpaper.wallpaperLight == "/tmp/global-picked-light.png");
+
+    // Favorite with explicit themeMode updates that target variant's wallpaper.
+    WallpaperFavorite lightFav;
+    lightFav.path = "/tmp/fav-light.png";
+    lightFav.themeMode = ThemeMode::Light;
+    config.applyWallpaperSelection(std::nullopt, "/tmp/fav-light.png", &lightFav, {"DP-1", "DP-2"}, ThemeMode::Dark);
+    TEST_CHECK(config.config().wallpaper.wallpaperLight == "/tmp/fav-light.png");
+    TEST_CHECK(config.config().wallpaper.wallpaperDark == "/tmp/ipc-dark.png");
+
+    ::unsetenv("NOCTALIA_WP_TEST");
+    ::unsetenv("NOCTALIA_CONFIG_HOME");
+    ::unsetenv("NOCTALIA_STATE_HOME");
+    ::unsetenv("NOCTALIA_DATA_HOME");
+    std::filesystem::remove_all(root);
+  }
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -253,6 +361,8 @@ int main(int argc, char** argv) {
   checkDirectoryExpandsEnvVars();
   checkFavoriteThemeModeOverride();
   checkFavoriteKeepsConfiguredPathOnSave();
+  checkResolveThemeVariantWallpaper();
+  checkThemeAwareWallpaperSelectionAndEnvExpansion();
 
   return 0;
 }
