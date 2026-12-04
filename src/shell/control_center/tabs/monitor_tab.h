@@ -16,6 +16,7 @@ class Label;
 class Renderer;
 class ScrollView;
 class Slider;
+class Toggle;
 
 class MonitorTab : public Tab {
 public:
@@ -31,6 +32,7 @@ private:
   void doLayout(Renderer& renderer, float contentWidth, float bodyHeight) override;
   void doUpdate(Renderer& renderer) override;
   void syncHeaderActions();
+  void syncAutoBrightnessCard();
   void rebuildCards(Renderer& renderer);
   void queueBrightness(const std::string& displayId, float value);
   void flushPendingBrightness(bool force = false);
@@ -52,6 +54,10 @@ private:
   };
 
   Flex* m_rootLayout = nullptr;
+  Flex* m_autoBrightnessCard = nullptr;
+  Label* m_autoBrightnessTitle = nullptr;
+  Label* m_autoBrightnessSubtitle = nullptr;
+  Toggle* m_autoBrightnessToggle = nullptr;
   Flex* m_emptyState = nullptr;
   ScrollView* m_cardsScroll = nullptr;
   Flex* m_cardsLayout = nullptr;
@@ -66,5 +72,6 @@ private:
   std::chrono::steady_clock::time_point m_ignoreStateUntil;
   Timer m_debounceTimer;
   bool m_syncingSlider = false;
+  bool m_syncingAutoBrightnessToggle = false;
   bool m_active = false;
 };

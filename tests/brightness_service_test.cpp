@@ -28,6 +28,7 @@
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 #include <wayland-client-core.h>
@@ -247,7 +248,9 @@ namespace {
     explicit Fixture(
         std::string_view mode, int outputCount = 1,
         const std::function<void(BrightnessConfig&, LocationConfig&)>& configure = {},
-        const FakeSchedule* fake = nullptr
+        const FakeSchedule* fake = nullptr,
+        std::unordered_map<std::string, BrightnessService::SavedDisplayBrightness> initialBrightness = {},
+        BrightnessService::UserBrightnessSavedCallback onUserBrightnessSaved = {}
     )
         : ddc(mode, outputCount), server(outputCount), platform(wayland) {
       TEST_CHECK(wayland.connect());
@@ -268,7 +271,8 @@ namespace {
           nullptr, platform, config, location, BrightnessDdcRetryDelays{.delays = {200ms, 250ms, 300ms}},
           fake ? BrightnessScheduleTiming{.minTickInterval = 25ms, .maxTickInterval = 100ms, .halfFade = 90s}
                : BrightnessScheduleTiming{},
-          fake ? BrightnessClockFn([fake] { return fake->now(); }) : BrightnessClockFn{}
+          fake ? BrightnessClockFn([fake] { return fake->now(); }) : BrightnessClockFn{}, std::move(initialBrightness),
+          std::move(onUserBrightnessSaved)
       );
     }
 
@@ -770,6 +774,142 @@ namespace {
     }));
   }
 
+  void checkManualPersistenceAndRestore() {
+    std::unordered_map<std::string, BrightnessService::SavedDisplayBrightness> persisted;
+    {
+      Fixture fixture(
+          "ready", 1, {}, nullptr, {},
+          [&persisted](const std::string& id, const BrightnessService::SavedDisplayBrightness& saved) {
+            persisted[id] = saved;
+          }
+      );
+      TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.controllable(); }));
+      fixture.service->setBrightness(kConnectors[0], 0.65F);
+      TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.ddc.count("setvcp-71") == 1; }));
+      TEST_CHECK(persisted.contains(kConnectors[0]));
+      TEST_CHECK(std::abs(persisted[kConnectors[0]].value - 0.65F) < 0.001F);
+      TEST_CHECK(persisted[kConnectors[0]].phase == "manual");
+    }
+
+    // New BrightnessService instance starts with hardware at 40% ("ready" default) and restores 65% once.
+    {
+      Fixture fixture("ready", 1, {}, nullptr, persisted);
+      TEST_CHECK(fixture.waitFor([&fixture]() {
+        return fixture.controllable() && fixture.brightnessIs(0.65F) && fixture.ddc.count("setvcp-71") == 1;
+      }));
+
+      // Subsequent external monitor adjustment + hotplug/rebuild must NOT overwrite the external change.
+      fixture.ddc.set("brightness-71", "80");
+      fixture.service->onOutputsChanged();
+      TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.controllable() && fixture.brightnessIs(0.8F); }));
+      TEST_CHECK(fixture.ddc.count("setvcp-71") == 1);
+    }
+  }
+
+  void checkScheduledModePreservesUserAdjustmentSamePhaseAndTransitions() {
+    // Anchor at 17:59:40; sunrise 10:00, sunset 18:00.
+    // Freeze at 12:00:00 (steady day phase, hours away from any 90s fade window).
+    FakeSchedule fake("10:00");
+    fake.frozen = fake.anchor - std::chrono::hours(6);
+
+    std::unordered_map<std::string, BrightnessService::SavedDisplayBrightness> persisted;
+    {
+      Fixture fixture(
+          "ready", 1,
+          [&fake](BrightnessConfig& config, LocationConfig& location) {
+            config.enableScheduledBrightness = true;
+            config.scheduledDayBrightness = 1.0F;
+            config.scheduledNightBrightness = 0.3F;
+            location.customSchedule = true;
+            location.sunrise = fake.sunrise();
+            location.sunset = fake.sunset();
+          },
+          &fake, {},
+          [&persisted](const std::string& id, const BrightnessService::SavedDisplayBrightness& saved) {
+            persisted[id] = saved;
+          }
+      );
+      // Initial scheduled daytime target applies 100%.
+      TEST_CHECK(fixture.waitFor([&fixture]() {
+        return fixture.controllable() && fixture.brightnessIs(1.0F) && fixture.ddc.count("setvcp-71") == 1;
+      }));
+
+      // User manually sets 45% during daytime -> persisted with phase "day" and NOT overwritten on reload.
+      fixture.service->setBrightness(kConnectors[0], 0.45F);
+      TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.ddc.count("setvcp-71") == 2; }));
+      TEST_CHECK(persisted.contains(kConnectors[0]));
+      TEST_CHECK(std::abs(persisted[kConnectors[0]].value - 0.45F) < 0.001F);
+      TEST_CHECK(persisted[kConnectors[0]].phase == "day");
+
+      fixture.service->reload(fixture.config, fixture.location);
+      fixture.observe(250ms, [&fixture] { TEST_CHECK(fixture.brightnessIs(0.45F)); });
+      TEST_CHECK(fixture.ddc.count("setvcp-71") == 2);
+    }
+
+    // Recreated BrightnessService in Daytime restores 45% instead of snapping to 100%.
+    {
+      Fixture fixture(
+          "ready", 1,
+          [&fake](BrightnessConfig& config, LocationConfig& location) {
+            config.enableScheduledBrightness = true;
+            config.scheduledDayBrightness = 1.0F;
+            config.scheduledNightBrightness = 0.3F;
+            location.customSchedule = true;
+            location.sunrise = fake.sunrise();
+            location.sunset = fake.sunset();
+          },
+          &fake, persisted
+      );
+      TEST_CHECK(fixture.waitFor([&fixture]() {
+        return fixture.controllable() && fixture.brightnessIs(0.45F) && fixture.ddc.count("setvcp-71") == 1;
+      }));
+      fixture.observe(250ms, [&fixture] { TEST_CHECK(fixture.brightnessIs(0.45F)); });
+      TEST_CHECK(fixture.ddc.count("setvcp-71") == 1);
+
+      // Advance clock into steady Night phase (20:00) -> schedule takes over and dims to 30%.
+      fake.frozen = fake.anchor + std::chrono::hours(2);
+      fixture.service->reload(fixture.config, fixture.location);
+      TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.brightnessIs(0.3F); }));
+    }
+  }
+
+  void checkReloadTogglingScheduledBrightness() {
+    FakeSchedule fake("10:00");
+    fake.frozen = fake.anchor - std::chrono::hours(6); // steady day
+
+    std::unordered_map<std::string, BrightnessService::SavedDisplayBrightness> persisted;
+    Fixture fixture(
+        "ready", 1,
+        [&fake](BrightnessConfig& config, LocationConfig& location) {
+          config.enableScheduledBrightness = false;
+          config.scheduledDayBrightness = 0.85F;
+          config.scheduledNightBrightness = 0.3F;
+          location.customSchedule = true;
+          location.sunrise = fake.sunrise();
+          location.sunset = fake.sunset();
+        },
+        &fake, {},
+        [&persisted](const std::string& id, const BrightnessService::SavedDisplayBrightness& saved) {
+          persisted[id] = saved;
+        }
+    );
+    TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.controllable(); }));
+
+    fixture.service->setBrightness(kConnectors[0], 0.45F);
+    TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.ddc.count("setvcp-71") == 1; }));
+    TEST_CHECK(persisted[kConnectors[0]].phase == "manual");
+
+    // Toggle scheduled brightness ON live: applies scheduled Day target (85%) immediately.
+    fixture.config.enableScheduledBrightness = true;
+    fixture.service->reload(fixture.config, fixture.location);
+    TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.brightnessIs(0.85F); }));
+
+    // Toggle scheduled brightness OFF live: leaves brightness at 85%.
+    fixture.config.enableScheduledBrightness = false;
+    fixture.service->reload(fixture.config, fixture.location);
+    fixture.observe(200ms, [&fixture] { TEST_CHECK(fixture.brightnessIs(0.85F)); });
+  }
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -794,5 +934,8 @@ int main(int argc, char** argv) {
   checkFadeReanchorManualSetAndPhaseFlip();
   checkReloadMidWindowKeepsSunriseRestore();
   checkRedetectRejoinsFadeRamp();
+  checkManualPersistenceAndRestore();
+  checkScheduledModePreservesUserAdjustmentSamePhaseAndTransitions();
+  checkReloadTogglingScheduledBrightness();
   return 0;
 }

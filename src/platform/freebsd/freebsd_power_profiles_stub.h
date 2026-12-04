@@ -14,6 +14,7 @@ class IpcService;
 class FreebsdPowerProfilesStubImpl {
 public:
   using ChangeCallback = std::function<void(const PowerProfilesState&, PowerProfilesChangeOrigin)>;
+  using ChargeLimitChangeCallback = std::function<void(std::uint32_t endThreshold)>;
   using StateFeedbackCallback = std::function<void(std::string_view profile)>;
 
   static constexpr bool kSupported = false;
@@ -22,6 +23,7 @@ public:
   explicit FreebsdPowerProfilesStubImpl(SystemBus& /*bus*/) {}
 
   void setChangeCallback(const ChangeCallback& /*callback*/) {}
+  void setChargeLimitChangeCallback(const ChargeLimitChangeCallback& /*callback*/) {}
   void refresh() {}
 
   bool hasStateSnapshot() const noexcept { return false; }

@@ -754,6 +754,22 @@ bool ConfigService::setStateBool(std::string_view owner, std::string_view key, b
   return m_stateStore.setBool(owner, key, value);
 }
 
+std::optional<std::int64_t> ConfigService::stateInt(std::string_view owner, std::string_view key) const {
+  return m_stateStore.intValue(owner, key);
+}
+
+bool ConfigService::setStateInt(std::string_view owner, std::string_view key, std::int64_t value) {
+  return m_stateStore.setInt(owner, key, value);
+}
+
+std::optional<double> ConfigService::stateDouble(std::string_view owner, std::string_view key) const {
+  return m_stateStore.doubleValue(owner, key);
+}
+
+bool ConfigService::setStateDouble(std::string_view owner, std::string_view key, double value) {
+  return m_stateStore.setDouble(owner, key, value);
+}
+
 bool ConfigService::stateOwnerValid(std::string_view owner) const { return m_stateStore.ownerValid(owner); }
 
 bool ConfigService::stateContains(std::string_view owner, std::string_view key) const {

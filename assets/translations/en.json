@@ -354,6 +354,11 @@
       "toggle-events-card": "Toggle events card"
     },
     "display": {
+      "auto-brightness": {
+        "label": "Automatic brightness",
+        "manual": "Manual brightness",
+        "schedule-summary": "Day {day}% · Night {night}%"
+      },
       "disabled": "Disabled",
       "no-displays": "No monitors available",
       "rescan": "Rescan DDC/CI monitors",

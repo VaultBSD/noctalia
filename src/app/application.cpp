@@ -159,6 +159,7 @@ Application::~Application() {
   // releases its reference through a dangling pointer as its host is torn down.
   m_scriptApi.setSystemMonitor(nullptr);
   TooltipManager::instance().shutdown();
+  flushPendingBrightnessSaves();
   m_notificationManager.flushPersistedHistory();
   auto& clipboardGlobals = m_wayland.extension<ClipboardGlobals>();
   clipboardGlobals.setClipboardService(nullptr);

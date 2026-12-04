@@ -20,6 +20,7 @@ namespace sdbus {
 class UpowerPowerProfilesImpl {
 public:
   using ChangeCallback = std::function<void(const PowerProfilesState&, PowerProfilesChangeOrigin)>;
+  using ChargeLimitChangeCallback = std::function<void(std::uint32_t endThreshold)>;
   using StateFeedbackCallback = std::function<void(std::string_view profile)>;
 
   static constexpr bool kSupported = true;
@@ -34,6 +35,7 @@ public:
   UpowerPowerProfilesImpl& operator=(UpowerPowerProfilesImpl&&) = delete;
 
   void setChangeCallback(ChangeCallback callback);
+  void setChargeLimitChangeCallback(ChargeLimitChangeCallback callback);
   virtual void refresh();
 
   bool hasStateSnapshot() const noexcept { return m_hasStateSnapshot; }
@@ -58,6 +60,7 @@ public:
 protected:
   SystemBus& systemBus() noexcept { return m_bus; }
   void notifyStateChanged();
+  void notifyChargeLimitChanged(std::uint32_t endThreshold);
 
 private:
   void refreshProfiles();
@@ -70,6 +73,7 @@ private:
   PowerProfilesState m_state;
   std::optional<std::string> m_pendingLocalActiveProfile;
   ChangeCallback m_changeCallback;
+  ChargeLimitChangeCallback m_chargeLimitChangeCallback;
   bool m_hasStateSnapshot = false;
   bool m_refreshInFlight = false;
   bool m_refreshQueued = false;

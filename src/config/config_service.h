@@ -78,6 +78,8 @@ public:
   );
   bool shouldRunSetupWizard() const;
   std::optional<bool> stateBool(std::string_view owner, std::string_view key) const;
+  std::optional<std::int64_t> stateInt(std::string_view owner, std::string_view key) const;
+  std::optional<double> stateDouble(std::string_view owner, std::string_view key) const;
   bool stateOwnerValid(std::string_view owner) const;
   bool stateContains(std::string_view owner, std::string_view key) const;
   const std::string& stateParseError() const noexcept { return m_stateStore.parseError(); }
@@ -147,6 +149,8 @@ public:
   bool setLockscreenWidgetsState(const LockscreenWidgetsConfig& lockscreenWidgets);
   // Persist app-owned UI/runtime state to state.toml. This does not affect Config reloads.
   bool setStateBool(std::string_view owner, std::string_view key, bool value);
+  bool setStateInt(std::string_view owner, std::string_view key, std::int64_t value);
+  bool setStateDouble(std::string_view owner, std::string_view key, double value);
   bool setStateString(std::string_view owner, std::string_view key, std::string_view value);
   bool clearStateOwner(std::string_view owner);
   bool markSetupWizardCompleted();
