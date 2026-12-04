@@ -336,7 +336,9 @@ namespace {
     TEST_CHECK(!command.empty());
     const std::string key = command + (bus.empty() ? "" : "-" + bus);
     const int count = readCount(state / ("count-" + key)) + 1;
-    writeFile(state / ("count-" + key), std::to_string(count));
+    if (command != "setvcp") {
+      writeFile(state / ("count-" + key), std::to_string(count));
+    }
     const std::string mode = readFile(state / "mode");
     const auto hold = state / ("hold-" + key);
     if (fs::exists(hold) || (mode == "blocked-detect" && command == "detect")) {
@@ -378,9 +380,11 @@ namespace {
     }
     TEST_CHECK(command == "setvcp");
     if (fs::exists(state / ("fail-" + key))) {
+      writeFile(state / ("count-" + key), std::to_string(count));
       return 1;
     }
     writeFile(state / ("brightness-" + bus), target);
+    writeFile(state / ("count-" + key), std::to_string(count));
     return 0;
   }
 
@@ -761,8 +765,11 @@ namespace {
     );
     TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.controllable(); }));
 
+    const auto beforeSetDispatches = fixture.dispatchCount;
     fixture.service->setBrightness(kConnectors[0], 0.7F);
-    TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.ddc.count("setvcp-71") == 1; }));
+    TEST_CHECK(fixture.waitFor([&fixture, beforeSetDispatches]() {
+      return fixture.ddc.count("setvcp-71") == 1 && fixture.dispatchCount > beforeSetDispatches;
+    }));
     fixture.observe(300ms, [&fixture] { TEST_CHECK(fixture.brightnessIs(0.7F)); });
 
     const int queries = fixture.ddc.count("getvcp-71");
@@ -784,8 +791,11 @@ namespace {
           }
       );
       TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.controllable(); }));
+      const auto beforeSetDispatches = fixture.dispatchCount;
       fixture.service->setBrightness(kConnectors[0], 0.65F);
-      TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.ddc.count("setvcp-71") == 1; }));
+      TEST_CHECK(fixture.waitFor([&fixture, beforeSetDispatches]() {
+        return fixture.ddc.count("setvcp-71") == 1 && fixture.dispatchCount > beforeSetDispatches;
+      }));
       TEST_CHECK(persisted.contains(kConnectors[0]));
       TEST_CHECK(std::abs(persisted[kConnectors[0]].value - 0.65F) < 0.001F);
       TEST_CHECK(persisted[kConnectors[0]].phase == "manual");
@@ -794,8 +804,12 @@ namespace {
     // New BrightnessService instance starts with hardware at 40% ("ready" default) and restores 65% once.
     {
       Fixture fixture("ready", 1, {}, nullptr, persisted);
-      TEST_CHECK(fixture.waitFor([&fixture]() {
-        return fixture.controllable() && fixture.brightnessIs(0.65F) && fixture.ddc.count("setvcp-71") == 1;
+      TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.controllable(); }));
+      const auto afterDetectDispatches = fixture.dispatchCount;
+      TEST_CHECK(fixture.waitFor([&fixture, afterDetectDispatches]() {
+        return fixture.brightnessIs(0.65F)
+            && fixture.ddc.count("setvcp-71") == 1
+            && fixture.dispatchCount > afterDetectDispatches;
       }));
 
       // Subsequent external monitor adjustment + hotplug/rebuild must NOT overwrite the external change.
@@ -830,13 +844,20 @@ namespace {
           }
       );
       // Initial scheduled daytime target applies 100%.
-      TEST_CHECK(fixture.waitFor([&fixture]() {
-        return fixture.controllable() && fixture.brightnessIs(1.0F) && fixture.ddc.count("setvcp-71") == 1;
+      TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.controllable(); }));
+      const auto afterDetectDispatches = fixture.dispatchCount;
+      TEST_CHECK(fixture.waitFor([&fixture, afterDetectDispatches]() {
+        return fixture.brightnessIs(1.0F)
+            && fixture.ddc.count("setvcp-71") == 1
+            && fixture.dispatchCount > afterDetectDispatches;
       }));
 
       // User manually sets 45% during daytime -> persisted with phase "day" and NOT overwritten on reload.
+      const auto beforeUserSetDispatches = fixture.dispatchCount;
       fixture.service->setBrightness(kConnectors[0], 0.45F);
-      TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.ddc.count("setvcp-71") == 2; }));
+      TEST_CHECK(fixture.waitFor([&fixture, beforeUserSetDispatches]() {
+        return fixture.ddc.count("setvcp-71") == 2 && fixture.dispatchCount > beforeUserSetDispatches;
+      }));
       TEST_CHECK(persisted.contains(kConnectors[0]));
       TEST_CHECK(std::abs(persisted[kConnectors[0]].value - 0.45F) < 0.001F);
       TEST_CHECK(persisted[kConnectors[0]].phase == "day");
@@ -860,8 +881,12 @@ namespace {
           },
           &fake, persisted
       );
-      TEST_CHECK(fixture.waitFor([&fixture]() {
-        return fixture.controllable() && fixture.brightnessIs(0.45F) && fixture.ddc.count("setvcp-71") == 1;
+      TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.controllable(); }));
+      const auto afterDetectDispatches = fixture.dispatchCount;
+      TEST_CHECK(fixture.waitFor([&fixture, afterDetectDispatches]() {
+        return fixture.brightnessIs(0.45F)
+            && fixture.ddc.count("setvcp-71") == 1
+            && fixture.dispatchCount > afterDetectDispatches;
       }));
       fixture.observe(250ms, [&fixture] { TEST_CHECK(fixture.brightnessIs(0.45F)); });
       TEST_CHECK(fixture.ddc.count("setvcp-71") == 1);
@@ -895,8 +920,11 @@ namespace {
     );
     TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.controllable(); }));
 
+    const auto beforeSetDispatches = fixture.dispatchCount;
     fixture.service->setBrightness(kConnectors[0], 0.45F);
-    TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.ddc.count("setvcp-71") == 1; }));
+    TEST_CHECK(fixture.waitFor([&fixture, beforeSetDispatches]() {
+      return fixture.ddc.count("setvcp-71") == 1 && fixture.dispatchCount > beforeSetDispatches;
+    }));
     TEST_CHECK(persisted[kConnectors[0]].phase == "manual");
 
     // Toggle scheduled brightness ON live: applies scheduled Day target (85%) immediately.
@@ -940,8 +968,11 @@ namespace {
     TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.controllable(); }));
 
     // User adjusts brightness before async location coordinates resolve.
+    const auto beforeSetDispatches = fixture.dispatchCount;
     fixture.service->setBrightness(kConnectors[0], 0.6F);
-    TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.ddc.count("setvcp-71") == 1; }));
+    TEST_CHECK(fixture.waitFor([&fixture, beforeSetDispatches]() {
+      return fixture.ddc.count("setvcp-71") == 1 && fixture.dispatchCount > beforeSetDispatches;
+    }));
     TEST_CHECK(persisted.contains(kConnectors[0]));
     TEST_CHECK(std::abs(persisted[kConnectors[0]].value - 0.6F) < 0.001F);
     TEST_CHECK(persisted[kConnectors[0]].phase == "manual");
