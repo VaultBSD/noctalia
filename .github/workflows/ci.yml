@@ -174,17 +174,17 @@ jobs:
 
   build-freebsd:
     name: Build (FreeBSD 15)
-    runs-on: [self-hosted, linux, podman]
+    runs-on: [self-hosted, linux, podman, kvm]
     steps:
       - uses: actions/checkout@v6
 
-      - name: Restore ccache
-        id: freebsd-ccache
-        uses: actions/cache/restore@v4
-        with:
-          path: .ccache
-          key: ccache-freebsd-${{ hashFiles('meson.build', 'meson_options.txt') }}
-          restore-keys: ccache-freebsd-
+      - name: Restore ccache from local volume
+        run: |
+          if [ -d /var/cache/ci ] && [ -w /var/cache/ci ]; then
+            mkdir -p /var/cache/ci/ccache/noctalia-freebsd .ccache
+            flock -s /var/cache/ci/ccache/.noctalia-freebsd.lock \
+              rsync -a /var/cache/ci/ccache/noctalia-freebsd/ .ccache/
+          fi
 
       - name: Build and test
         uses: vmactions/freebsd-vm@v1
@@ -192,7 +192,7 @@ jobs:
           release: "15"
           mem: 8192
           sync: rsync
-          copyback: ${{ github.event_name == 'push' }}
+          copyback: true
           cache-after-prepare: true
           prepare: |
             set -eu
@@ -224,9 +224,14 @@ jobs:
             just test debug --print-errorlogs
             rm -rf build-debug compile_commands.json
 
-      - name: Save ccache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.freebsd-ccache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: .ccache
-          key: ccache-freebsd-${{ hashFiles('meson.build', 'meson_options.txt') }}
+      - name: Save ccache to local volume
+        run: |
+          if [ -d /var/cache/ci ] && [ -w /var/cache/ci ] && [ -d .ccache ]; then
+            mkdir -p /var/cache/ci/ccache/noctalia-freebsd
+            flock -x /var/cache/ci/ccache/.noctalia-freebsd.lock \
+              rsync -a --delete-after .ccache/ /var/cache/ci/ccache/noctalia-freebsd/
+          fi
+
+      - name: Clean up workspace ccache
+        if: always()
+        run: rm -rf .ccache
