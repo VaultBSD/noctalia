@@ -174,7 +174,7 @@ jobs:
 
   build-freebsd:
     name: Build (FreeBSD 15)
-    runs-on: [self-hosted, linux, podman]
+    runs-on: [self-hosted, linux, podman, kvm]
     steps:
       - uses: actions/checkout@v6
 
