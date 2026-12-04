@@ -3,6 +3,7 @@
 #include "config/schema/config_schema_fields.h"
 #include "config/schema/diagnostics.h"
 #include "config/schema/engine.h"
+#include "config/schema/ranges.h"
 
 #include <algorithm>
 #include <string>
@@ -275,6 +276,17 @@ namespace noctalia::config::schema {
         enumField(&ThemeConfig::terminalColors, "terminal_colors", kTerminalColorsOptions),
         field(&ThemeConfig::syncColorScheme, "sync_color_scheme"),
         subTable(&ThemeConfig::templates, "templates", templatesSchema()),
+    };
+    return s;
+  }
+
+  const Schema<CursorConfig>& cursorSchema() {
+    static const Schema<CursorConfig> s = {
+        field(&CursorConfig::theme, "theme"),
+        field(&CursorConfig::size, "size", kCursorSizeRange),
+        field(&CursorConfig::themeAware, "theme_aware"),
+        field(&CursorConfig::lightTheme, "light_theme"),
+        field(&CursorConfig::darkTheme, "dark_theme"),
     };
     return s;
   }

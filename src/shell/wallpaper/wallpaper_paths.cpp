@@ -50,3 +50,24 @@ std::string wallpaper::resolveGlobalWallpaperDirectory(const WallpaperConfig& co
   }
   return FileUtils::defaultPicturesDirectory().string();
 }
+
+std::string
+wallpaper::resolveThemeVariantWallpaper(const WallpaperConfig& config, const WaylandOutput* output, ThemeMode mode) {
+  if (mode != ThemeMode::Light && mode != ThemeMode::Dark) {
+    return {};
+  }
+  if (output != nullptr) {
+    if (const auto* ovr = findWallpaperMonitorOverride(config, *output); ovr != nullptr) {
+      if (mode == ThemeMode::Light && ovr->wallpaperLight.has_value() && !ovr->wallpaperLight->empty()) {
+        return *ovr->wallpaperLight;
+      }
+      if (mode == ThemeMode::Dark && ovr->wallpaperDark.has_value() && !ovr->wallpaperDark->empty()) {
+        return *ovr->wallpaperDark;
+      }
+    }
+  }
+  if (mode == ThemeMode::Light) {
+    return config.wallpaperLight;
+  }
+  return config.wallpaperDark;
+}

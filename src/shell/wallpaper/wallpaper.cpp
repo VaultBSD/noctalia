@@ -128,13 +128,22 @@ namespace {
     return params;
   }
 
+  bool parseColorWallpaperPath(std::string_view path, Color& out) {
+    constexpr std::string_view kPrefix = "color:";
+    if (!path.starts_with(kPrefix)) {
+      return false;
+    }
+    return tryParseHexColor(path.substr(kPrefix.size()), out);
+  }
+
   std::optional<std::string>
   resolveWallpaperPath(std::string_view path, std::optional<std::string_view> callerCwd = std::nullopt) {
     if (path.empty()) {
       return std::nullopt;
     }
     if (path.starts_with("color:")) {
-      return std::string(path);
+      Color parsed = defaultWallpaperColor();
+      return parseColorWallpaperPath(path, parsed) ? std::optional<std::string>{std::string(path)} : std::nullopt;
     }
     const std::filesystem::path resolved = FileUtils::resolvePath(path, callerCwd);
     std::error_code ec;
@@ -255,14 +264,6 @@ namespace {
       return rgba(0.0F, 0.0F, 0.0F, 0.0F);
     }
     return resolveColorSpec(*fillColor);
-  }
-
-  bool parseColorWallpaperPath(std::string_view path, Color& out) {
-    constexpr std::string_view kPrefix = "color:";
-    if (!path.starts_with(kPrefix)) {
-      return false;
-    }
-    return tryParseHexColor(path.substr(kPrefix.size()), out);
   }
 
   void
@@ -453,6 +454,7 @@ bool Wallpaper::initialize(
   resetAutomationState();
   m_wallpaperEnabled = true;
   m_lastWallpaperConfig = m_config->config().wallpaper;
+  applyThemeVariantWallpaper(directoryThemeMode() == ThemeMode::Light);
   applyStartupAutomation(
       std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count()
   );
@@ -470,6 +472,7 @@ void Wallpaper::reload() {
   kLog.info("reloading config");
 
   const bool wasEnabled = m_wallpaperEnabled;
+  const WallpaperConfig previousConfig = m_lastWallpaperConfig;
 
   if (!nowEnabled) {
     resetAutomationState();
@@ -501,11 +504,23 @@ void Wallpaper::reload() {
     updateRendererState(*inst);
     inst->surface->requestRedraw();
   }
+
+  if (wallpaperConfig.themeAware
+      && (!wasEnabled
+          || wallpaperConfig.themeAware != previousConfig.themeAware
+          || wallpaperConfig.wallpaperLight != previousConfig.wallpaperLight
+          || wallpaperConfig.wallpaperDark != previousConfig.wallpaperDark
+          || wallpaperConfig.monitorOverrides != previousConfig.monitorOverrides)) {
+    applyThemeVariantWallpaper(directoryThemeMode() == ThemeMode::Light);
+  }
 }
 
 void Wallpaper::onOutputChange() {
   if (m_config == nullptr || !m_config->config().wallpaper.enabled) {
     return;
+  }
+  if (m_config->config().wallpaper.themeAware) {
+    applyThemeVariantWallpaper(directoryThemeMode() == ThemeMode::Light);
   }
   syncInstances();
   for (auto& inst : m_instances) {
@@ -667,9 +682,13 @@ void Wallpaper::applyResolvedWallpaper(const std::optional<std::string>& connect
   }
   notifyKdePlasmaWallpaper(resolvedPath, connector.value_or(""), output);
 
+  const std::optional<ThemeMode> activeVariant = m_themeService != nullptr
+      ? std::optional<ThemeMode>{m_themeService->isLightMode() ? ThemeMode::Light : ThemeMode::Dark}
+      : std::nullopt;
+
   if (const WallpaperFavorite* favorite = m_config->wallpaperFavorite(resolvedPath); favorite != nullptr) {
     if (connector.has_value()) {
-      m_config->applyWallpaperSelection(connector, resolvedPath, favorite, {});
+      m_config->applyWallpaperSelection(connector, resolvedPath, favorite, {}, activeVariant);
       return;
     }
 
@@ -681,26 +700,98 @@ void Wallpaper::applyResolvedWallpaper(const std::optional<std::string>& connect
         }
       }
     }
-    m_config->applyWallpaperSelection(std::nullopt, resolvedPath, favorite, connectors);
+    m_config->applyWallpaperSelection(std::nullopt, resolvedPath, favorite, connectors, activeVariant);
     return;
   }
 
   if (connector.has_value()) {
-    m_config->setWallpaperPath(connector, resolvedPath);
+    m_config->setWallpaperPath(connector, resolvedPath, activeVariant);
     return;
   }
 
   // Match wallpaper panel "All monitors": per-output overrides win over default in
   // getWallpaperPath(), so set every connected output plus default or the image never updates.
-  ConfigService::WallpaperBatch batch(*m_config);
+  std::vector<std::string> connectors;
   if (m_wayland != nullptr) {
     for (const auto& out : m_wayland->outputs()) {
       if (!out.connectorName.empty()) {
-        m_config->setWallpaperPath(out.connectorName, resolvedPath);
+        connectors.push_back(out.connectorName);
       }
     }
   }
-  m_config->setWallpaperPath(std::nullopt, resolvedPath);
+  m_config->applyWallpaperSelection(std::nullopt, resolvedPath, nullptr, connectors, activeVariant);
+}
+
+void Wallpaper::applyThemeVariantWallpaper(bool isLightMode) {
+  if (m_config == nullptr || !m_wallpaperEnabled) {
+    return;
+  }
+  const auto& wpConfig = m_config->config().wallpaper;
+  if (!wpConfig.themeAware) {
+    return;
+  }
+
+  const ThemeMode mode = isLightMode ? ThemeMode::Light : ThemeMode::Dark;
+
+  std::vector<const WaylandOutput*> activeOutputs;
+  if (m_wayland != nullptr) {
+    for (const auto& output : m_wayland->outputs()) {
+      if (output.done
+          && !output.connectorName.empty()
+          && output.hasUsableGeometry()
+          && wallpaperOutputEnabled(wpConfig, output)) {
+        activeOutputs.push_back(&output);
+      }
+    }
+  }
+
+  if (activeOutputs.empty()) {
+    const std::string candidate = wallpaper::resolveThemeVariantWallpaper(wpConfig, nullptr, mode);
+    const auto resolved = resolveWallpaperPath(candidate);
+    if (!resolved.has_value()) {
+      return;
+    }
+    if (FileUtils::normalizeWallpaperPath(*resolved)
+        != FileUtils::normalizeWallpaperPath(m_config->getDefaultWallpaperPath())) {
+      kLog.info("theme variant ({}) set default wallpaper → {}", isLightMode ? "light" : "dark", *resolved);
+      m_config->setWallpaperPath(std::nullopt, *resolved);
+    }
+    return;
+  }
+
+  ConfigService::WallpaperBatch batch(*m_config);
+  const std::string globalCandidate = wallpaper::resolveThemeVariantWallpaper(wpConfig, nullptr, mode);
+  const auto globalResolved = resolveWallpaperPath(globalCandidate);
+  bool anyOutputUsesGlobal = false;
+  for (const WaylandOutput* output : activeOutputs) {
+    const auto* ovr = wallpaper::findWallpaperMonitorOverride(wpConfig, *output);
+    const bool hasMonitorVariant = ovr != nullptr
+        && ((mode == ThemeMode::Light && ovr->wallpaperLight.has_value() && !ovr->wallpaperLight->empty())
+            || (mode == ThemeMode::Dark && ovr->wallpaperDark.has_value() && !ovr->wallpaperDark->empty()));
+    if (!hasMonitorVariant) {
+      anyOutputUsesGlobal = true;
+      break;
+    }
+  }
+  if (anyOutputUsesGlobal
+      && globalResolved.has_value()
+      && FileUtils::normalizeWallpaperPath(*globalResolved)
+          != FileUtils::normalizeWallpaperPath(m_config->getDefaultWallpaperPath())) {
+    m_config->setWallpaperPath(std::nullopt, *globalResolved);
+  }
+
+  for (const WaylandOutput* output : activeOutputs) {
+    const std::string candidate = wallpaper::resolveThemeVariantWallpaper(wpConfig, output, mode);
+    const auto resolved = resolveWallpaperPath(candidate);
+    if (!resolved.has_value()) {
+      continue;
+    }
+    const std::string currentPath = m_config->getWallpaperPath(output->connectorName);
+    if (FileUtils::normalizeWallpaperPath(*resolved) != FileUtils::normalizeWallpaperPath(currentPath)) {
+      kLog.info("theme variant ({}) set {} → {}", isLightMode ? "light" : "dark", output->connectorName, *resolved);
+      m_config->setWallpaperPath(output->connectorName, *resolved);
+    }
+  }
 }
 
 bool Wallpaper::applyWallpaperImage(const std::optional<std::string>& connector, const std::string& path) {

@@ -1619,7 +1619,10 @@ void WallpaperPanel::applyWallpaperPath(const std::string& path, const Wallpaper
   const auto& choice = m_monitorChoices[m_selectedMonitorIndex];
   const std::optional<std::string> connector =
       choice.connector.empty() ? std::optional<std::string>{} : std::optional<std::string>{choice.connector};
-  m_config->applyWallpaperSelection(connector, path, applyTheme, allMonitorConnectors());
+  const std::optional<ThemeMode> activeVariant = m_themeService != nullptr
+      ? std::optional<ThemeMode>{m_themeService->isLightMode() ? ThemeMode::Light : ThemeMode::Dark}
+      : std::nullopt;
+  m_config->applyWallpaperSelection(connector, path, applyTheme, allMonitorConnectors(), activeVariant);
   rebindGrid();
   syncBrowseChrome();
 }

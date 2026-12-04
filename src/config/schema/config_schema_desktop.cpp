@@ -129,6 +129,8 @@ namespace noctalia::config::schema {
           optionalPathStringField(&WallpaperMonitorOverride::directory, "directory"),
           optionalPathStringField(&WallpaperMonitorOverride::directoryLight, "directory_light"),
           optionalPathStringField(&WallpaperMonitorOverride::directoryDark, "directory_dark"),
+          optionalPathStringField(&WallpaperMonitorOverride::wallpaperLight, "wallpaper_light"),
+          optionalPathStringField(&WallpaperMonitorOverride::wallpaperDark, "wallpaper_dark"),
       };
       return s;
     }
@@ -150,6 +152,9 @@ namespace noctalia::config::schema {
         pathStringField(&WallpaperConfig::directoryLight, "directory_light"),
         pathStringField(&WallpaperConfig::directoryDark, "directory_dark"),
         field(&WallpaperConfig::perMonitorDirectories, "per_monitor_directories"),
+        field(&WallpaperConfig::themeAware, "theme_aware"),
+        pathStringField(&WallpaperConfig::wallpaperLight, "wallpaper_light"),
+        pathStringField(&WallpaperConfig::wallpaperDark, "wallpaper_dark"),
         subTable(&WallpaperConfig::automation, "automation", wallpaperAutomationSchema()),
         namedMap<WallpaperConfig, WallpaperMonitorOverride>(
             &WallpaperConfig::monitorOverrides, "monitor", wallpaperMonitorSchema(),

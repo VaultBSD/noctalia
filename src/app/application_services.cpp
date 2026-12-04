@@ -77,6 +77,7 @@
 #include "shell/wayland/output_power_globals.h"
 #include "shell/wayland/shell_globals.h"
 #include "system/brightness_service.h"
+#include "system/cursor_theme_service.h"
 #include "system/distro_info.h"
 #include "system/easyeffects_service.h"
 #include "system/keyboard_backlight_service.h"
@@ -535,6 +536,28 @@ void Application::syncStorageKeyProvider() {
   m_storageKeyProvider.configure(storage.keySource, storage.keyFile, encryptedDataExists);
 }
 
+void Application::syncCursorTheme() {
+  const CursorConfig& cursor = m_configService.config().cursor;
+  const bool isLight = m_themeService.isLightMode();
+  const std::string effectiveTheme = resolveEffectiveCursorTheme(cursor, isLight);
+  if (effectiveTheme.empty()) {
+    m_lastAppliedCursorTheme.clear();
+    m_lastAppliedCursorSize = -1;
+    return;
+  }
+  const int effectiveSize = std::clamp(cursor.size, 12, 96);
+  if (effectiveTheme == m_lastAppliedCursorTheme && effectiveSize == m_lastAppliedCursorSize) {
+    return;
+  }
+  if (m_cursorThemes.empty()
+      || std::ranges::none_of(m_cursorThemes, [&](const CursorThemeInfo& t) { return t.id == effectiveTheme; })) {
+    m_cursorThemes = discoverCursorThemes();
+  }
+  applyCursorTheme(cursor, isLight, m_cursorThemes);
+  m_lastAppliedCursorTheme = effectiveTheme;
+  m_lastAppliedCursorSize = effectiveSize;
+}
+
 void Application::initServices() {
   if (!security::initializeSecurityPrimitives()) {
     kLog.error("libsodium initialization failed; encrypted persistence is unavailable");
@@ -797,6 +820,8 @@ void Application::initStyleThemeAndWayland() {
     const std::string configuredMode(enumToKey(kThemeModes, m_themeService.configuredMode()));
     m_scriptApi.setDarkMode(!m_themeService.isLightMode());
     syncScriptApiWallpaperDirectory();
+    m_wallpaper.applyThemeVariantWallpaper(m_themeService.isLightMode());
+    syncCursorTheme();
     const std::optional<std::string> previousMode = lastResolvedThemeMode;
     lastResolvedThemeMode = resolvedMode;
     const bool colorsChanged = !lastGeneratedPalette.has_value() || *lastGeneratedPalette != generated;
@@ -813,6 +838,7 @@ void Application::initStyleThemeAndWayland() {
     }
   });
   m_themeService.apply();
+  syncCursorTheme();
   {
     // Enabling the key alone leaves the template inputs unchanged, so no application would
     // carry the write; sync the current mode directly.
@@ -834,6 +860,14 @@ void Application::initStyleThemeAndWayland() {
   syncScriptApiWallpaperDirectory();
   syncScriptApiShellTimeFormats();
   m_configService.addReloadCallback([this] { m_themeService.onConfigReload(); }, "theme");
+  m_configService.addReloadCallback(
+      [this] {
+        if (m_configService.lastChange().cursor) {
+          syncCursorTheme();
+        }
+      },
+      "cursor"
+  );
   m_configService.addReloadCallback(syncScriptApiWallpaperDirectory, "wallpaper");
   m_configService.addReloadCallback(syncScriptApiShellTimeFormats, "shell-time-formats");
   {

@@ -103,7 +103,10 @@ public:
   std::string getPaletteWallpaperPath() const;
   // Greeter sync fallback when no monitor-specific path is chosen.
   std::string getGreeterSyncWallpaperPath() const;
-  void setWallpaperPath(const std::optional<std::string>& connectorName, const std::string& path);
+  void setWallpaperPath(
+      const std::optional<std::string>& connectorName, const std::string& path,
+      std::optional<ThemeMode> syncThemeVariant = std::nullopt
+  );
   void setWallpaperChangeCallback(ChangeCallback callback);
 
   const std::vector<WallpaperFavorite>& wallpaperFavorites() const noexcept;
@@ -116,7 +119,7 @@ public:
   void setWallpaperFavoritePaletteSelection(std::string_view path, std::string_view value);
   void applyWallpaperSelection(
       const std::optional<std::string>& connectorName, const std::string& path, const WallpaperFavorite* applyTheme,
-      const std::vector<std::string>& allConnectors
+      const std::vector<std::string>& allConnectors, std::optional<ThemeMode> activeThemeVariant = std::nullopt
   );
 
   // Add/remove a plugin id ("author/plugin") from the effective [plugins].enabled
@@ -249,6 +252,9 @@ private:
   void extractWallpaperFromOverrides();
   void extractWallpaperFromTable(const toml::table& table);
   void syncWallpaperFavoritesToOverridesTable();
+  bool updateThemeVariantWallpaperOverride(
+      const std::optional<std::string>& connectorName, const std::string& path, ThemeMode variant
+  );
   bool hasConfiguredWallpaper() const;
   std::string fallbackWallpaperPath() const;
 
@@ -321,6 +327,7 @@ private:
   std::string m_lastMutationError;
   int m_wallpaperBatchDepth = 0;
   bool m_wallpaperBatchDirty = false;
+  bool m_wallpaperBatchReload = false;
 
   ChangeCallback m_wallpaperChangeCallback;
   struct ReloadSubscriber {

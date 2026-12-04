@@ -606,6 +606,11 @@ ConfigService::WallpaperBatch::~WallpaperBatch() {
   --m_config.m_wallpaperBatchDepth;
   if (m_config.m_wallpaperBatchDepth == 0 && m_config.m_wallpaperBatchDirty) {
     m_config.m_wallpaperBatchDirty = false;
+    const bool needsReload = std::exchange(m_config.m_wallpaperBatchReload, false);
+    if (needsReload) {
+      m_config.loadAll();
+      m_config.fireReloadCallbacks();
+    }
     if (m_config.m_wallpaperChangeCallback) {
       m_config.m_wallpaperChangeCallback();
     }
@@ -712,6 +717,7 @@ void ConfigService::fireReloadCallbacks() {
     add(m_lastChange.idle, "idle");
     add(m_lastChange.hooks, "hooks");
     add(m_lastChange.theme, "theme");
+    add(m_lastChange.cursor, "cursor");
     add(m_lastChange.controlCenter, "controlCenter");
     add(m_lastChange.plugins, "plugins");
     add(m_lastChange.accessibility, "accessibility");

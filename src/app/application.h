@@ -79,6 +79,7 @@
 #include "shell/wayland/clipboard_service.h"
 #include "shell/wayland/virtual_keyboard_service.h"
 #include "system/battery_warning_monitor.h"
+#include "system/cursor_theme_service.h"
 #include "system/dependency_service.h"
 #include "system/desktop_entry_poll_source.h"
 #include "system/gamma_service.h"
@@ -234,6 +235,7 @@ private:
   void syncPolkitAgent();
   bool likelySupportsInSessionPolkit() const noexcept;
   void syncClipboardService();
+  void syncCursorTheme();
   void syncStorageKeyProvider();
   void syncScreenTimeService();
   void performGreeterSync(bool quiet = false);
@@ -473,6 +475,9 @@ private:
   Timer m_graphicsRecoveryTimer;
   Timer m_templateHoldTimer;
   std::uint64_t m_greeterSyncGeneration = 0;
+  std::vector<CursorThemeInfo> m_cursorThemes;
+  std::string m_lastAppliedCursorTheme;
+  int m_lastAppliedCursorSize = -1;
   int m_graphicsRecoveryAttempts = 0;
   bool m_graphicsRecoveryScheduled = false;
 

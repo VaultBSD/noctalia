@@ -503,11 +503,15 @@ location = "https://example.invalid/bad"
     c.wallpaper.transitionDurationMs = 2000.0F;
     c.wallpaper.edgeSmoothness = 0.5F;
     c.wallpaper.directory = "/srv/wallpapers"; // absolute: expandUserPath leaves it unchanged
+    c.wallpaper.themeAware = true;
+    c.wallpaper.wallpaperLight = "/srv/wallpapers/light.png";
+    c.wallpaper.wallpaperDark = "/srv/wallpapers/dark.png";
     c.wallpaper.automation.enabled = true;
     c.wallpaper.automation.intervalSeconds = 30;
     c.wallpaper.automation.order = WallpaperAutomationConfig::Order::Alphabetical;
     c.wallpaper.monitorOverrides = {
-        {"DP-1", true, colorSpecFromConfigString("#00ff00"), std::string("/srv/wp1"), std::nullopt, std::nullopt},
+        {"DP-1", true, colorSpecFromConfigString("#00ff00"), std::string("/srv/wp1"), std::nullopt, std::nullopt,
+         std::string("/srv/wp1-light.png"), std::string("/srv/wp1-dark.png")},
     };
     c.accessibility.uiScale = 1.25F;
     c.shell.buttonBorders = false;
@@ -620,6 +624,12 @@ location = "https://example.invalid/bad"
     c.accessibility.uiScale = 1.25F;
     c.accessibility.highContrast = true;
 
+    c.cursor.theme = "Bibata-Modern-Classic";
+    c.cursor.size = 32;
+    c.cursor.themeAware = true;
+    c.cursor.lightTheme = "Bibata-Modern-Ice";
+    c.cursor.darkTheme = "Bibata-Modern-Classic";
+
     c.hotCorners.enabled = true;
     c.hotCorners.topLeft = {.action = "launcher", .command = ""};
     c.hotCorners.bottomRight = {.action = "command", .command = "notify-send corner"};
@@ -671,6 +681,24 @@ location = "https://example.invalid/bad"
       readInto(t, o, osdSchema(), "osd", d);
       TEST_CHECK(o.offsetX == 0);
     }
+    // cursor.size clamps to 12..96.
+    for (const auto& [text, expected] :
+         {std::pair{"", 24}, std::pair{"size = 4", 12}, std::pair{"size = 36", 36}, std::pair{"size = 200", 96}}) {
+      CursorConfig cur;
+      Diagnostics d;
+      readInto(toml::parse(text), cur, cursorSchema(), "cursor", d);
+      TEST_CHECK(cur.size == expected);
+    }
+    TEST_CHECK(
+        isKnownConfigPath({"cursor", "theme"})
+        && isKnownConfigPath({"cursor", "size"})
+        && isKnownConfigPath({"cursor", "theme_aware"})
+        && isKnownConfigPath({"cursor", "light_theme"})
+        && isKnownConfigPath({"cursor", "dark_theme"})
+        && isKnownConfigPath({"wallpaper", "theme_aware"})
+        && isKnownConfigPath({"wallpaper", "wallpaper_light"})
+        && isKnownConfigPath({"wallpaper", "wallpaper_dark"})
+    );
     // Unknown enum-like string is left untouched on a plain string field (no enum here),
     // so just verify osd.scale below the min clamps up.
     {

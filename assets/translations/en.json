@@ -1470,6 +1470,7 @@
         "clipboard": "Clipboard",
         "community": "Community",
         "control-center": "Control Center",
+        "cursor": "Cursor",
         "dead-zone": "Dead Zone",
         "directories": "Directories",
         "display": "Display",
@@ -1992,6 +1993,28 @@
         "corner-roundness": {
           "description": "Scale corner radius across shell UI containers and controls",
           "label": "Corner Roundness"
+        },
+        "cursor-dark-theme": {
+          "description": "Cursor theme used when Dark mode is active (falls back to Cursor Theme if unset)",
+          "label": "Dark Mode Cursor Theme"
+        },
+        "cursor-light-theme": {
+          "description": "Cursor theme used when Light mode is active (falls back to Cursor Theme if unset)",
+          "label": "Light Mode Cursor Theme"
+        },
+        "cursor-size": {
+          "description": "Pointer cursor size in pixels",
+          "label": "Cursor Size"
+        },
+        "cursor-theme": {
+          "description": "Cursor theme applied to Hyprland, Sway, GTK, Qt, and XCursor",
+          "label": "Cursor Theme",
+          "search-placeholder": "Search cursor themes…",
+          "system-default": "System Default"
+        },
+        "cursor-theme-aware": {
+          "description": "Switch cursor theme automatically when Light or Dark mode changes",
+          "label": "Theme-Aware Cursor"
         },
         "custom-palette": {
           "description": "Choose a palette from ~/.config/noctalia/palettes/",
@@ -3943,6 +3966,14 @@
           "label": "Light Mode Directory",
           "placeholder": "~/Pictures/Wallpapers"
         },
+        "monitor-wallpaper-dark": {
+          "label": "Dark Mode Wallpaper",
+          "placeholder": "Use global Dark Mode wallpaper"
+        },
+        "monitor-wallpaper-light": {
+          "label": "Light Mode Wallpaper",
+          "placeholder": "Use global Light Mode wallpaper"
+        },
         "panel": {
           "button": "Open Panel",
           "description": "Open the wallpaper picker panel",
@@ -3956,6 +3987,10 @@
           "description": "Use the same transition effect on all monitors when wallpapers change",
           "label": "Sync Transitions Across Monitors"
         },
+        "theme-aware": {
+          "description": "Use separate wallpapers for Light and Dark theme modes",
+          "label": "Theme-Aware Wallpapers"
+        },
         "transition-duration": {
           "description": "Length of the wallpaper change animation in milliseconds",
           "label": "Transition Duration"
@@ -3967,6 +4002,16 @@
         "transitions": {
           "description": "Effects available when changing wallpaper (one is picked at random per change)",
           "label": "Transition Effects"
+        },
+        "wallpaper-dark": {
+          "description": "Wallpaper image used when Dark mode is active",
+          "label": "Dark Mode Wallpaper",
+          "placeholder": "~/Pictures/wallpaper-dark.png"
+        },
+        "wallpaper-light": {
+          "description": "Wallpaper image used when Light mode is active",
+          "label": "Light Mode Wallpaper",
+          "placeholder": "~/Pictures/wallpaper-light.png"
         }
       }
     },

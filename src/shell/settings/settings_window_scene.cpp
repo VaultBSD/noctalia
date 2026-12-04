@@ -32,6 +32,7 @@
 #include "shell/wayland/clipboard_service.h"
 #include "shell/wayland/shell_globals.h"
 #include "system/battery_warning_monitor.h"
+#include "system/cursor_theme_service.h"
 #include "system/dependency_service.h"
 #include "system/process.h"
 #include "theme/builtin_templates.h"
@@ -799,6 +800,32 @@ settings::RegistryEnvironment SettingsWindow::buildRegistryEnvironment() const {
   }
   static const std::vector<settings::SelectOption> kFontFamilies = discoverFontFamilyOptions();
   env.fontFamilies = kFontFamilies;
+  {
+    env.cursorThemes.push_back(
+        settings::SelectOption{
+            .value = "",
+            .label = i18n::tr("settings.schema.appearance.cursor-theme.system-default"),
+        }
+    );
+    for (const auto& theme : discoverCursorThemes()) {
+      std::string formatLabel;
+      if (theme.hasXCursor && theme.hasHyprcursor) {
+        formatLabel = theme.id + " \xC2\xB7 XCursor \xC2\xB7 Hyprcursor";
+      } else if (theme.hasHyprcursor) {
+        formatLabel = theme.id + " \xC2\xB7 Hyprcursor";
+      } else {
+        formatLabel = theme.id + " \xC2\xB7 XCursor";
+      }
+      env.cursorThemes.push_back(
+          settings::SelectOption{
+              .value = theme.id,
+              .label = theme.displayName,
+              .description = std::move(formatLabel),
+              .tooltip = theme.comment,
+          }
+      );
+    }
+  }
   const auto allBatteryDeviceOptions = upowerBatteryDeviceOptions(m_upower);
   const auto* systemBattery = m_upower != nullptr ? m_upower->defaultSystemBattery() : nullptr;
   env.systemBatteryAvailable = systemBattery != nullptr;
