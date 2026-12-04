@@ -160,6 +160,9 @@ Application::~Application() {
   m_scriptApi.setSystemMonitor(nullptr);
   TooltipManager::instance().shutdown();
   flushPendingBrightnessSaves();
+  if (m_brightnessService != nullptr) {
+    m_brightnessService->setUserBrightnessSavedCallback({});
+  }
   m_notificationManager.flushPersistedHistory();
   auto& clipboardGlobals = m_wayland.extension<ClipboardGlobals>();
   clipboardGlobals.setClipboardService(nullptr);

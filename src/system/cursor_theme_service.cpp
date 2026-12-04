@@ -9,6 +9,7 @@
 #include "util/string_utils.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -265,19 +266,17 @@ std::vector<CursorThemeInfo> discoverCursorThemesInDirs(const std::vector<std::f
       continue;
     }
 
-    for (const auto& entry : std::filesystem::directory_iterator(
-             searchDir, std::filesystem::directory_options::skip_permission_denied, ec
-         )) {
-      if (ec) {
-        break;
-      }
+    std::filesystem::directory_iterator it(searchDir, std::filesystem::directory_options::skip_permission_denied, ec);
+    const std::filesystem::directory_iterator end;
+    for (; !ec && it != end; it.increment(ec)) {
+      const auto& entry = *it;
       std::error_code typeEc;
       if (!entry.is_directory(typeEc) || typeEc) {
         continue;
       }
 
       const std::string id = entry.path().filename().string();
-      if (id.empty() || id == "default" || seenIds.contains(id)) {
+      if (id == "default" || !isValidCursorThemeId(id) || seenIds.contains(id)) {
         continue;
       }
 
@@ -360,8 +359,38 @@ std::string resolveEffectiveCursorTheme(const CursorConfig& cfg, bool isLightMod
   return cfg.theme;
 }
 
+bool isValidCursorThemeId(std::string_view themeId) {
+  if (themeId.empty() || themeId == "." || themeId == "..") {
+    return false;
+  }
+  for (const char ch : themeId) {
+    const auto uch = static_cast<unsigned char>(ch);
+    if (uch < 0x20U || uch == 0x7FU || std::isspace(uch) != 0) {
+      return false;
+    }
+    switch (ch) {
+    case ',':
+    case ';':
+    case '[':
+    case ']':
+    case '=':
+    case '"':
+    case '\'':
+    case '\\':
+    case '/':
+      return false;
+    default:
+      break;
+    }
+  }
+  return true;
+}
+
 bool writeCursorThemeFiles(const std::string& themeId, int size, const CursorApplyPaths& paths) {
-  if (themeId.empty()) {
+  if (!isValidCursorThemeId(themeId)) {
+    if (!themeId.empty()) {
+      kLog.warn("refusing to write invalid cursor theme id '{}'", themeId);
+    }
     return false;
   }
   const int clampedSize = std::clamp(size, kMinCursorSize, kMaxCursorSize);
@@ -399,7 +428,10 @@ bool writeCursorThemeFiles(const std::string& themeId, int size, const CursorApp
 
 bool applyCursorTheme(const CursorConfig& cfg, bool isLightMode, const std::vector<CursorThemeInfo>& themes) {
   const std::string themeId = resolveEffectiveCursorTheme(cfg, isLightMode);
-  if (themeId.empty()) {
+  if (!isValidCursorThemeId(themeId)) {
+    if (!themeId.empty()) {
+      kLog.warn("refusing to apply invalid cursor theme id '{}'", themeId);
+    }
     return false;
   }
 
@@ -427,6 +459,8 @@ bool applyCursorTheme(const CursorConfig& cfg, bool isLightMode, const std::vect
     (void)process::runAsync({"hyprctl", "keyword", "env", "HYPRCURSOR_SIZE," + sizeStr});
     if (hasHyprcursor) {
       (void)process::runAsync({"hyprctl", "keyword", "env", "HYPRCURSOR_THEME," + themeId});
+    } else {
+      (void)process::runAsync({"hyprctl", "keyword", "env", "HYPRCURSOR_THEME,"});
     }
   }
 

@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct CursorThemeInfo {
@@ -35,6 +36,9 @@ std::vector<CursorThemeInfo> discoverCursorThemes(const std::vector<std::filesys
 
 // Resolves the cursor theme id for the current Light/Dark mode.
 std::string resolveEffectiveCursorTheme(const CursorConfig& cfg, bool isLightMode);
+
+// Validates that `themeId` is safe for INI config files and compositor IPC arguments.
+bool isValidCursorThemeId(std::string_view themeId);
 
 // Atomically updates XCursor default index.theme, GTK 3/4 settings.ini, and KDE kcminputrc
 // under `paths`, preserving unrelated INI sections and keys.

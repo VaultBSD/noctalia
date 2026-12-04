@@ -637,8 +637,8 @@ struct BrightnessService::Impl {
   UserBrightnessSavedCallback userBrightnessSavedCallback;
   std::unordered_set<std::string> restoredInitialBrightness;
   std::unordered_map<std::string, std::string> manualPhaseOverride;
+  std::unordered_set<std::string> pendingScheduledManualOverride;
   std::optional<bool> lastObservedScheduleNight;
-  std::unordered_map<std::string, SavedDisplayBrightness> savedUserBrightness;
 
   std::vector<BrightnessDisplay> publicDisplays;
   std::vector<DisplayInternal> internals;
@@ -851,11 +851,24 @@ struct BrightnessService::Impl {
     locationConfig = location;
     lastScheduledBrightness.clear();
     const bool scheduleToggledOn = !previousConfig.enableScheduledBrightness && activeConfig.enableScheduledBrightness;
+    const bool scheduleToggledOff = previousConfig.enableScheduledBrightness && !activeConfig.enableScheduledBrightness;
     const bool scheduleTargetsChanged = activeConfig.scheduledDayBrightness != previousConfig.scheduledDayBrightness
         || activeConfig.scheduledNightBrightness != previousConfig.scheduledNightBrightness
         || monitorScheduleTargets(activeConfig) != monitorScheduleTargets(previousConfig);
     if (scheduleToggledOn || scheduleTargetsChanged) {
       manualPhaseOverride.clear();
+      pendingScheduledManualOverride.clear();
+    }
+    if (scheduleToggledOff) {
+      manualPhaseOverride.clear();
+      pendingScheduledManualOverride.clear();
+      for (const auto& display : internals) {
+        if (!display.pub.controllable) {
+          continue;
+        }
+        restoredInitialBrightness.insert(display.pub.id);
+        recordUserBrightness(display);
+      }
     }
     if (structureChanged) {
       rebuildState(true);
@@ -1339,6 +1352,9 @@ struct BrightnessService::Impl {
     fadeStarts.clear();
     lastScheduledBrightness.clear();
     manualPhaseOverride.clear();
+    if (!activeConfig.enableScheduledBrightness) {
+      pendingScheduledManualOverride.clear();
+    }
     lastObservedScheduleNight.reset();
     fadeStepDelay.reset();
   }
@@ -1417,25 +1433,34 @@ struct BrightnessService::Impl {
       return;
     }
 
+    restoredInitialBrightness.insert(display.pub.id);
+
     std::string phase = "manual";
-    if (activeConfig.enableScheduledBrightness && scheduleHasUsableTiming()) {
-      const auto eval = day_night_schedule::evaluate(locationConfig, resolvedLatitude, resolvedLongitude, clock());
-      const bool transitioning = eval.untilBoundary < timing.halfFade;
-      if (transitioning) {
-        // Let the active fade ramp run without creating a steady-phase override or overwriting saved steady-phase
-        // state.
-        return;
+    if (activeConfig.enableScheduledBrightness) {
+      if (scheduleHasUsableTiming()) {
+        const auto eval = day_night_schedule::evaluate(locationConfig, resolvedLatitude, resolvedLongitude, clock());
+        const bool transitioning = eval.untilBoundary < timing.halfFade;
+        if (transitioning) {
+          // Let the active fade ramp run without creating a steady-phase override or overwriting saved steady-phase
+          // state.
+          return;
+        }
+        phase = eval.night ? "night" : "day";
+        manualPhaseOverride[display.pub.id] = phase;
+        lastScheduledBrightness[display.pub.id] = resolvedScheduledTargetFor(display, !eval.night);
+        pendingScheduledManualOverride.erase(display.pub.id);
+      } else {
+        // Coordinates are still unresolved; keep this adjustment protected until the first schedule evaluation.
+        pendingScheduledManualOverride.insert(display.pub.id);
       }
-      phase = eval.night ? "night" : "day";
-      manualPhaseOverride[display.pub.id] = phase;
-      lastScheduledBrightness[display.pub.id] = resolvedScheduledTargetFor(display, !eval.night);
+    } else {
+      pendingScheduledManualOverride.erase(display.pub.id);
     }
 
     SavedDisplayBrightness saved{
         .value = std::clamp(display.pub.brightness, activeConfig.minimumBrightness, 1.0F),
         .phase = std::move(phase),
     };
-    savedUserBrightness[display.pub.id] = saved;
     if (userBrightnessSavedCallback) {
       userBrightnessSavedCallback(display.pub.id, saved);
     }
@@ -1466,6 +1491,7 @@ struct BrightnessService::Impl {
     // Fades remember each display's level as the pre-schedule level to restore after sunrise
     if (transitioning) {
       manualPhaseOverride.clear();
+      pendingScheduledManualOverride.clear();
       lastObservedScheduleNight.reset();
       const bool phaseFlipped = fadeSnapshotCaptured && fadePhaseAtEntry != eval.night;
       if (!fadeSnapshotCaptured || phaseFlipped) {
@@ -1519,6 +1545,21 @@ struct BrightnessService::Impl {
             }
             continue;
           }
+        }
+
+        if (pendingScheduledManualOverride.erase(display.pub.id) > 0) {
+          manualPhaseOverride[display.pub.id] = currentPhase;
+          lastScheduledBrightness[display.pub.id] = target;
+          if (userBrightnessSavedCallback) {
+            userBrightnessSavedCallback(
+                display.pub.id,
+                SavedDisplayBrightness{
+                    .value = std::clamp(display.pub.brightness, activeConfig.minimumBrightness, 1.0F),
+                    .phase = currentPhase,
+                }
+            );
+          }
+          continue;
         }
 
         if (const auto ovrIt = manualPhaseOverride.find(display.pub.id);

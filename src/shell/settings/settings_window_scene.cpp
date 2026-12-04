@@ -800,14 +800,14 @@ settings::RegistryEnvironment SettingsWindow::buildRegistryEnvironment() const {
   }
   static const std::vector<settings::SelectOption> kFontFamilies = discoverFontFamilyOptions();
   env.fontFamilies = kFontFamilies;
-  {
+  if (const auto discoveredCursorThemes = discoverCursorThemes(); !discoveredCursorThemes.empty()) {
     env.cursorThemes.push_back(
         settings::SelectOption{
             .value = "",
             .label = i18n::tr("settings.schema.appearance.cursor-theme.system-default"),
         }
     );
-    for (const auto& theme : discoverCursorThemes()) {
+    for (const auto& theme : discoveredCursorThemes) {
       std::string formatLabel;
       if (theme.hasXCursor && theme.hasHyprcursor) {
         formatLabel = theme.id + " \xC2\xB7 XCursor \xC2\xB7 Hyprcursor";

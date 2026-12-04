@@ -540,9 +540,13 @@ void Application::syncCursorTheme() {
   const CursorConfig& cursor = m_configService.config().cursor;
   const bool isLight = m_themeService.isLightMode();
   const std::string effectiveTheme = resolveEffectiveCursorTheme(cursor, isLight);
-  if (effectiveTheme.empty()) {
-    m_lastAppliedCursorTheme.clear();
-    m_lastAppliedCursorSize = -1;
+  if (!isValidCursorThemeId(effectiveTheme)) {
+    if (effectiveTheme.empty()) {
+      m_lastAppliedCursorTheme.clear();
+      m_lastAppliedCursorSize = -1;
+    } else {
+      kLog.warn("ignoring invalid cursor theme id '{}'", effectiveTheme);
+    }
     return;
   }
   const int effectiveSize = std::clamp(cursor.size, 12, 96);
@@ -813,19 +817,23 @@ void Application::initStyleThemeAndWayland() {
 
   m_themeService.setResolvedCallback([this, lastResolvedThemeMode = std::optional<std::string>{},
                                       lastGeneratedPalette = std::optional<noctalia::theme::GeneratedPalette>{},
-                                      syncScriptApiWallpaperDirectory](
+                                      resolvedEpoch = std::uint64_t{0}, syncScriptApiWallpaperDirectory](
                                          const noctalia::theme::GeneratedPalette& generated, std::string_view mode
                                      ) mutable {
+    const std::uint64_t myEpoch = ++resolvedEpoch;
     const std::string resolvedMode(mode);
     const std::string configuredMode(enumToKey(kThemeModes, m_themeService.configuredMode()));
+    m_scriptApi.setDarkMode(!m_themeService.isLightMode());
+    syncScriptApiWallpaperDirectory();
+    m_wallpaper.applyThemeVariantWallpaper(m_themeService.isLightMode());
+    if (myEpoch != resolvedEpoch) {
+      return;
+    }
+    syncCursorTheme();
     const std::optional<std::string> previousMode = lastResolvedThemeMode;
     lastResolvedThemeMode = resolvedMode;
     const bool colorsChanged = !lastGeneratedPalette.has_value() || *lastGeneratedPalette != generated;
     lastGeneratedPalette = generated;
-    m_scriptApi.setDarkMode(!m_themeService.isLightMode());
-    syncScriptApiWallpaperDirectory();
-    m_wallpaper.applyThemeVariantWallpaper(m_themeService.isLightMode());
-    syncCursorTheme();
     m_settingsWindow.setResolvedPalette(generated, mode);
     m_templateApplyService.apply(generated, mode, /*force=*/false, /*paletteChanged=*/colorsChanged);
     if (previousMode.has_value() && *previousMode != resolvedMode) {

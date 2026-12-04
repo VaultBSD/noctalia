@@ -166,11 +166,69 @@ namespace {
     std::filesystem::remove_all(root);
   }
 
+  void checkCursorThemeIdValidationAndNonThrowingScan() {
+    TEST_CHECK(isValidCursorThemeId("Bibata-Modern-Classic"));
+    TEST_CHECK(isValidCursorThemeId("Breeze_Light"));
+    TEST_CHECK(isValidCursorThemeId("rose-pine.hypr"));
+
+    for (const std::string bad : {
+             std::string(""),
+             std::string("."),
+             std::string(".."),
+             std::string("bad\n[Other]"),
+             std::string("bad\rtheme"),
+             std::string("bad,theme"),
+             std::string("bad;theme"),
+             std::string("bad=theme"),
+             std::string("bad[theme]"),
+             std::string("bad theme"),
+             std::string("bad/theme"),
+             std::string("bad\\theme"),
+             std::string("bad\"theme"),
+         }) {
+      TEST_CHECK(!isValidCursorThemeId(bad));
+    }
+
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / ("noctalia-cursor-validate-" + std::to_string(::getpid()));
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+
+    const CursorApplyPaths paths{
+        .homeDir = root / "home",
+        .xdgConfigHome = root / "config",
+    };
+    TEST_CHECK(!writeCursorThemeFiles("bad\n[Injected]", 24, paths));
+    TEST_CHECK(!writeCursorThemeFiles("bad,theme", 24, paths));
+    TEST_CHECK(!std::filesystem::exists(paths.homeDir / ".icons" / "default" / "index.theme"));
+    TEST_CHECK(!std::filesystem::exists(paths.xdgConfigHome / "gtk-3.0" / "settings.ini"));
+
+    CursorConfig badCfg;
+    badCfg.theme = "bad;theme";
+    TEST_CHECK(!applyCursorTheme(badCfg, false, {}));
+
+    // Discovery skips invalid theme directory names and handles non-dir / missing paths without throwing.
+    const std::filesystem::path scanDir = root / "icons";
+    const std::filesystem::path notADir = root / "regular-file";
+    writeText(notADir, "not a directory\n");
+    std::filesystem::create_directories(scanDir / "bad,theme" / "cursors");
+    std::filesystem::create_directories(scanDir / "has space" / "cursors");
+    std::filesystem::create_directories(scanDir / "Valid-Cursor" / "cursors");
+
+    const std::vector<CursorThemeInfo> scanned =
+        discoverCursorThemesInDirs({root / "does-not-exist", notADir, scanDir});
+    TEST_CHECK(scanned.size() == 1);
+    TEST_CHECK(scanned[0].id == "Valid-Cursor");
+
+    std::filesystem::remove_all(root);
+  }
+
 } // namespace
 
 int main() {
   checkDiscoverCursorThemes();
   checkResolveEffectiveCursorTheme();
   checkWriteCursorThemeFilesPreservesIniAndClampsSize();
+  checkCursorThemeIdValidationAndNonThrowingScan();
   return 0;
 }

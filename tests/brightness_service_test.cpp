@@ -904,10 +904,54 @@ namespace {
     fixture.service->reload(fixture.config, fixture.location);
     TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.brightnessIs(0.85F); }));
 
-    // Toggle scheduled brightness OFF live: leaves brightness at 85%.
+    // Toggle scheduled brightness OFF live: leaves brightness at 85% and persists it with "manual" phase.
     fixture.config.enableScheduledBrightness = false;
     fixture.service->reload(fixture.config, fixture.location);
     fixture.observe(200ms, [&fixture] { TEST_CHECK(fixture.brightnessIs(0.85F)); });
+    TEST_CHECK(std::abs(persisted[kConnectors[0]].value - 0.85F) < 0.001F);
+    TEST_CHECK(persisted[kConnectors[0]].phase == "manual");
+  }
+
+  void checkUserAdjustmentBeforeCoordinatesResolveIsPreserved() {
+    // 2026-06-15 12:00:00 UTC: steady solar daytime in London (51.50, -0.12), hours away from any fade window.
+    FakeSchedule fake;
+    fake.frozen = std::chrono::sys_days{std::chrono::year{2026} / std::chrono::June / 15} + std::chrono::hours{12};
+
+    std::unordered_map<std::string, BrightnessService::SavedDisplayBrightness> initial{
+        {kConnectors[0], BrightnessService::SavedDisplayBrightness{.value = 0.25F, .phase = "day"}},
+    };
+    std::unordered_map<std::string, BrightnessService::SavedDisplayBrightness> persisted;
+
+    Fixture fixture(
+        "ready", 1,
+        [](BrightnessConfig& config, LocationConfig& location) {
+          config.enableScheduledBrightness = true;
+          config.scheduledDayBrightness = 0.9F;
+          config.scheduledNightBrightness = 0.3F;
+          location.customSchedule = false;
+          location.latitude.reset();
+          location.longitude.reset();
+        },
+        &fake, initial,
+        [&persisted](const std::string& id, const BrightnessService::SavedDisplayBrightness& saved) {
+          persisted[id] = saved;
+        }
+    );
+    TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.controllable(); }));
+
+    // User adjusts brightness before async location coordinates resolve.
+    fixture.service->setBrightness(kConnectors[0], 0.6F);
+    TEST_CHECK(fixture.waitFor([&fixture]() { return fixture.ddc.count("setvcp-71") == 1; }));
+    TEST_CHECK(persisted.contains(kConnectors[0]));
+    TEST_CHECK(std::abs(persisted[kConnectors[0]].value - 0.6F) < 0.001F);
+    TEST_CHECK(persisted[kConnectors[0]].phase == "manual");
+
+    // Resolving coordinates in steady daytime must keep 60% and promote saved phase to "day".
+    fixture.service->setResolvedCoordinates(51.50, -0.12);
+    fixture.observe(300ms, [&fixture] { TEST_CHECK(fixture.brightnessIs(0.6F)); });
+    TEST_CHECK(fixture.ddc.count("setvcp-71") == 1);
+    TEST_CHECK(std::abs(persisted[kConnectors[0]].value - 0.6F) < 0.001F);
+    TEST_CHECK(persisted[kConnectors[0]].phase == "day");
   }
 
 } // namespace
@@ -937,5 +981,6 @@ int main(int argc, char** argv) {
   checkManualPersistenceAndRestore();
   checkScheduledModePreservesUserAdjustmentSamePhaseAndTransitions();
   checkReloadTogglingScheduledBrightness();
+  checkUserAdjustmentBeforeCoordinatesResolveIsPreserved();
   return 0;
 }
