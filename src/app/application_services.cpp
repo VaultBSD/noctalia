@@ -818,14 +818,14 @@ void Application::initStyleThemeAndWayland() {
                                      ) mutable {
     const std::string resolvedMode(mode);
     const std::string configuredMode(enumToKey(kThemeModes, m_themeService.configuredMode()));
-    m_scriptApi.setDarkMode(!m_themeService.isLightMode());
-    syncScriptApiWallpaperDirectory();
-    m_wallpaper.applyThemeVariantWallpaper(m_themeService.isLightMode());
-    syncCursorTheme();
     const std::optional<std::string> previousMode = lastResolvedThemeMode;
     lastResolvedThemeMode = resolvedMode;
     const bool colorsChanged = !lastGeneratedPalette.has_value() || *lastGeneratedPalette != generated;
     lastGeneratedPalette = generated;
+    m_scriptApi.setDarkMode(!m_themeService.isLightMode());
+    syncScriptApiWallpaperDirectory();
+    m_wallpaper.applyThemeVariantWallpaper(m_themeService.isLightMode());
+    syncCursorTheme();
     m_settingsWindow.setResolvedPalette(generated, mode);
     m_templateApplyService.apply(generated, mode, /*force=*/false, /*paletteChanged=*/colorsChanged);
     if (previousMode.has_value() && *previousMode != resolvedMode) {

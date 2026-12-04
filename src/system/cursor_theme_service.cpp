@@ -69,7 +69,7 @@ namespace {
   }
 
   std::string stripQuotes(std::string_view text) {
-    const std::string trimmed = StringUtils::trim(text);
+    std::string trimmed = StringUtils::trim(text);
     if (trimmed.size() >= 2
         && ((trimmed.front() == '"' && trimmed.back() == '"') || (trimmed.front() == '\'' && trimmed.back() == '\''))) {
       return trimmed.substr(1, trimmed.size() - 2);

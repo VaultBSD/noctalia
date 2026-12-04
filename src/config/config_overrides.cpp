@@ -2795,7 +2795,7 @@ void ConfigService::applyWallpaperSelection(
   if (applyTheme != nullptr
       && applyTheme->themeMode.has_value()
       && (*applyTheme->themeMode == ThemeMode::Light || *applyTheme->themeMode == ThemeMode::Dark)) {
-    effectiveVariant = *applyTheme->themeMode;
+    effectiveVariant = applyTheme->themeMode;
   }
   if (effectiveVariant.has_value() && updateThemeVariantWallpaperOverride(connectorName, path, *effectiveVariant)) {
     changed = true;
