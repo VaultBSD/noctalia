@@ -2850,6 +2850,9 @@ void ConfigService::applyWallpaperSelection(
 
   loadAll();
   fireReloadCallbacks();
+  if (m_wallpaperChangeCallback) {
+    m_wallpaperChangeCallback();
+  }
 }
 
 bool ConfigService::writeOverridesToFile(const OverrideDiagnostics& known) {

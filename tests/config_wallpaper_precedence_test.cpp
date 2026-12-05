@@ -409,6 +409,12 @@ namespace {
       TEST_CHECK(wallpaperCallbackCount == 0);
       TEST_CHECK(config.config().wallpaper.wallpaperLight == "/tmp/global-light.png");
       TEST_CHECK(config.config().wallpaper.wallpaperDark == "/tmp/global-dark.png");
+
+      // Active wallpaper selection DOES fire m_wallpaperChangeCallback.
+      config.applyWallpaperSelection(std::nullopt, "/tmp/picked-active.png", nullptr, {"DP-1"}, ThemeMode::Dark);
+      TEST_CHECK(wallpaperCallbackCount == 1);
+      TEST_CHECK(config.getDefaultWallpaperPath() == "/tmp/picked-active.png");
+      TEST_CHECK(config.getWallpaperPath("DP-1") == "/tmp/picked-active.png");
     }
 
     // Persists across restart and reload.
@@ -416,8 +422,8 @@ namespace {
       ConfigService reloaded;
       TEST_CHECK(reloaded.config().wallpaper.themeAware);
       TEST_CHECK(reloaded.config().wallpaper.wallpaperLight == "/tmp/global-light.png");
-      TEST_CHECK(reloaded.config().wallpaper.wallpaperDark == "/tmp/global-dark.png");
-      TEST_CHECK(reloaded.getDefaultWallpaperPath() == "/tmp/active.png");
+      TEST_CHECK(reloaded.config().wallpaper.wallpaperDark == "/tmp/picked-active.png");
+      TEST_CHECK(reloaded.getDefaultWallpaperPath() == "/tmp/picked-active.png");
     }
 
     // enableThemeAware = false leaves theme_aware disabled when configured off.
