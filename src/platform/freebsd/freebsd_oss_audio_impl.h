@@ -56,6 +56,30 @@ namespace freebsd_oss {
   /// Extracts source unit index (>= 0) from a FreeBSD OSS source node id, or nullopt if invalid.
   [[nodiscard]] std::optional<int> sourceUnitFromNodeId(std::uint32_t id) noexcept;
 
+  enum class PulseSubscribeEventKind : std::uint8_t {
+    None,
+    Change,
+    Topology,
+  };
+
+  /// Classifies a `pactl subscribe` line into None, Change, or Topology (new/remove hotplug).
+  [[nodiscard]] PulseSubscribeEventKind classifyPulseSubscribeLine(std::string_view line) noexcept;
+
+  /// Appends a `pactl subscribe` chunk into a bounded buffer and returns the highest-priority event kind seen.
+  [[nodiscard]] PulseSubscribeEventKind consumePulseSubscribeChunkKind(std::string& buffer, std::string_view chunk);
+
+  /// Merges two PulseAudio subscribe event kinds, preserving Topology over Change over None.
+  [[nodiscard]] constexpr PulseSubscribeEventKind
+  mergePulseSubscribeEvent(PulseSubscribeEventKind a, PulseSubscribeEventKind b) noexcept {
+    if (a == PulseSubscribeEventKind::Topology || b == PulseSubscribeEventKind::Topology) {
+      return PulseSubscribeEventKind::Topology;
+    }
+    if (a == PulseSubscribeEventKind::Change || b == PulseSubscribeEventKind::Change) {
+      return PulseSubscribeEventKind::Change;
+    }
+    return PulseSubscribeEventKind::None;
+  }
+
   /// Returns true if a `pactl subscribe` line describes an audio-relevant object change.
   [[nodiscard]] bool isRelevantPulseSubscribeLine(std::string_view line) noexcept;
 
@@ -85,6 +109,7 @@ struct FreebsdOssAudioOps {
   std::function<bool(std::uint32_t id, bool muted)> setPulseStreamMuted;
   std::function<bool(std::uint32_t streamId, std::uint32_t targetSinkId, std::string_view targetSinkName)>
       movePulseStream;
+  int pulseSubscribeFd = -1;
   bool enablePulseSubscribe = false;
 };
 
@@ -181,6 +206,7 @@ private:
   std::uint64_t m_changeSerial = 0;
   std::string m_pulseSubscribeBuf;
   int m_pulseSubscribeFd = -1;
+  bool m_ownsPulseSubscribeFd = false;
 #ifdef __FreeBSD__
   std::int64_t m_pulseSubscribePid = -1;
 #endif

@@ -4,15 +4,18 @@
 #include "platform/freebsd/freebsd_oss_sound_output.h"
 #include "tests/test_check.h"
 
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <fcntl.h>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
 #include <string>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -571,6 +574,154 @@ namespace {
     TEST_CHECK(buf.size() <= 16384U);
     TEST_CHECK(freebsd_oss::consumePulseSubscribeChunk(buf, "\nEvent 'change' on source #18\n"));
     TEST_CHECK(buf.empty());
+
+    using freebsd_oss::PulseSubscribeEventKind;
+    TEST_CHECK(freebsd_oss::classifyPulseSubscribeLine("Event 'new' on sink #0") == PulseSubscribeEventKind::Topology);
+    TEST_CHECK(
+        freebsd_oss::classifyPulseSubscribeLine("Event 'remove' on sink #0") == PulseSubscribeEventKind::Topology
+    );
+    TEST_CHECK(
+        freebsd_oss::classifyPulseSubscribeLine("Event 'new' on source #3") == PulseSubscribeEventKind::Topology
+    );
+    TEST_CHECK(
+        freebsd_oss::classifyPulseSubscribeLine("Event 'remove' on source #3") == PulseSubscribeEventKind::Topology
+    );
+    TEST_CHECK(
+        freebsd_oss::classifyPulseSubscribeLine("Event 'new' on sink-input #7") == PulseSubscribeEventKind::Topology
+    );
+    TEST_CHECK(
+        freebsd_oss::classifyPulseSubscribeLine("Event 'remove' on sink-input #7") == PulseSubscribeEventKind::Topology
+    );
+    TEST_CHECK(freebsd_oss::classifyPulseSubscribeLine("Event 'new' on card #1") == PulseSubscribeEventKind::Topology);
+    TEST_CHECK(
+        freebsd_oss::classifyPulseSubscribeLine("Event 'remove' on card #1") == PulseSubscribeEventKind::Topology
+    );
+    TEST_CHECK(
+        freebsd_oss::classifyPulseSubscribeLine("Event 'change' on sink #10") == PulseSubscribeEventKind::Change
+    );
+    TEST_CHECK(
+        freebsd_oss::classifyPulseSubscribeLine("Event 'change' on source #18") == PulseSubscribeEventKind::Change
+    );
+    TEST_CHECK(
+        freebsd_oss::classifyPulseSubscribeLine("Event 'change' on sink-input #7") == PulseSubscribeEventKind::Change
+    );
+    TEST_CHECK(freebsd_oss::classifyPulseSubscribeLine("Event 'change' on card #1") == PulseSubscribeEventKind::Change);
+    TEST_CHECK(freebsd_oss::classifyPulseSubscribeLine("Event 'change' on server") == PulseSubscribeEventKind::Change);
+
+    // Mixed chunk preserves Topology priority regardless of line order.
+    TEST_CHECK(
+        freebsd_oss::consumePulseSubscribeChunkKind(buf, "Event 'change' on sink #1\nEvent 'new' on sink #2\n")
+        == PulseSubscribeEventKind::Topology
+    );
+    TEST_CHECK(
+        freebsd_oss::consumePulseSubscribeChunkKind(buf, "Event 'remove' on source #2\nEvent 'change' on sink #1\n")
+        == PulseSubscribeEventKind::Topology
+    );
+    TEST_CHECK(
+        freebsd_oss::consumePulseSubscribeChunkKind(buf, "Event 'change' on sink #1\n")
+        == PulseSubscribeEventKind::Change
+    );
+  }
+
+  void testPulseSubscribeCooldownBypassForTopologyEvents() {
+    std::array<int, 2> pipeFds{-1, -1};
+    TEST_CHECK(::pipe2(pipeFds.data(), O_NONBLOCK | O_CLOEXEC) == 0);
+
+    bool hasHeadsetSink = false;
+    float sinkVol = 0.50F;
+    bool sinkMuted = false;
+    int probeCalls = 0;
+
+    FreebsdOssAudioOps ops{
+        .probe = [] { return OssProbeResult{}; },
+        .probePulse = [&] -> std::optional<AudioState> {
+          ++probeCalls;
+          AudioState st;
+          AudioNode spk{
+              .id = freebsd_oss::kPulseSinkIdBase + 3U,
+              .name = "oss_output.dsp3",
+              .description = "Internal Speakers",
+              .mediaClass = "Audio/Sink",
+              .volume = sinkVol,
+              .muted = sinkMuted,
+              .channelCount = 2U,
+              .isDefault = !hasHeadsetSink,
+          };
+          st.sinks = {spk};
+          st.defaultSinkId = spk.id;
+          if (hasHeadsetSink) {
+            AudioNode bt{
+                .id = freebsd_oss::kPulseSinkIdBase + 12U,
+                .name = "bsdbluez_headset",
+                .description = "AirPods Pro 2",
+                .mediaClass = "Audio/Sink",
+                .volume = 0.80F,
+                .channelCount = 1U,
+                .isDefault = true,
+            };
+            st.sinks.push_back(bt);
+            st.defaultSinkId = bt.id;
+          }
+          return st;
+        },
+        .setPulseSinkVolume =
+            [&](std::uint32_t, std::string_view, float vol) {
+              sinkVol = vol;
+              return true;
+            },
+        .setPulseSinkMuted =
+            [&](std::uint32_t, std::string_view, bool muted) {
+              sinkMuted = muted;
+              return true;
+            },
+        .pulseSubscribeFd = pipeFds[0],
+    };
+
+    auto writeEvent = [&](std::string_view line) {
+      const ssize_t written = ::write(pipeFds[1], line.data(), line.size());
+      TEST_CHECK(written == static_cast<ssize_t>(line.size()));
+    };
+
+    FreebsdOssAudioImpl audio(ops);
+    int changeCallbacks = 0;
+    audio.setChangeCallback([&] { ++changeCallbacks; });
+    TEST_CHECK(probeCalls == 1);
+
+    // Local control change starts the 150 ms self-echo cooldown.
+    audio.setVolume(0.75F);
+    TEST_CHECK(probeCalls == 2);
+    TEST_CHECK(changeCallbacks == 1);
+
+    // 'change' echo arriving immediately inside cooldown is debounced.
+    writeEvent("Event 'change' on sink #3\n");
+    audio.dispatch();
+    TEST_CHECK(probeCalls == 2);
+    TEST_CHECK(changeCallbacks == 1);
+
+    // 'new' sink event arriving immediately inside cooldown bypasses cooldown for instant hotplug detection.
+    hasHeadsetSink = true;
+    writeEvent("Event 'new' on sink #12\n");
+    audio.dispatch();
+    TEST_CHECK(probeCalls == 3);
+    TEST_CHECK(changeCallbacks == 2);
+    TEST_CHECK(audio.state().sinks.size() == 2U);
+
+    // Subsequent 'remove' source/card/sink-input events also bypass cooldown after a fresh control change.
+    audio.setMuted(true);
+    TEST_CHECK(probeCalls == 4);
+    hasHeadsetSink = false;
+    writeEvent("Event 'remove' on sink #12\n");
+    audio.dispatch();
+    TEST_CHECK(probeCalls == 5);
+    TEST_CHECK(audio.state().sinks.size() == 1U);
+
+    // A 'change' event arriving right after is still debounced within the cooldown window.
+    writeEvent("Event 'change' on card #1\n");
+    audio.dispatch();
+    TEST_CHECK(probeCalls == 5);
+
+    (void)::close(pipeFds[0]);
+    (void)::close(pipeFds[1]);
   }
 
   void testVolumePreviewCallbacksMatchPipeWire() {
@@ -768,6 +919,7 @@ int main() {
   testPulseAudioHybridRoutingAndFallback();
   testIsRelevantPulseSubscribeLine();
   testConsumePulseSubscribeChunk();
+  testPulseSubscribeCooldownBypassForTopologyEvents();
   testVolumePreviewCallbacksMatchPipeWire();
   testRegisterIpcCommands();
   return 0;

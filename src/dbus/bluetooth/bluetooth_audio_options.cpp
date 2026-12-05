@@ -4,6 +4,7 @@
 #include "util/string_utils.h"
 
 #include <algorithm>
+#include <cctype>
 #include <string>
 #include <string_view>
 
@@ -95,6 +96,33 @@ namespace {
       }
       return;
     }
+  }
+
+  std::string normalizeAudioMatchText(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    bool prevSpace = true;
+    for (const char rawCh : text) {
+      const auto ch = static_cast<unsigned char>(rawCh);
+      if (ch == '"' || ch == '\'' || ch == '\\' || std::isspace(ch) != 0) {
+        if (!prevSpace) {
+          out.push_back(' ');
+          prevSpace = true;
+        }
+        continue;
+      }
+      out.push_back(static_cast<char>(std::tolower(ch)));
+      prevSpace = false;
+    }
+    if (!out.empty() && out.back() == ' ') {
+      out.pop_back();
+    }
+    return out;
+  }
+
+  bool isBsdBluezVirtualNode(const AudioNode& node) {
+    const std::string name = StringUtils::toLower(node.name);
+    return name == "bsdbluez_headset" || name == "bsdbluez_headset_mic";
   }
 
 } // namespace
@@ -235,9 +263,13 @@ bool audioNodeMatchesBluetoothDevice(const AudioNode& node, const BluetoothDevic
   }
 
   if (!device.alias.empty() && device.alias != device.address) {
-    const std::string aliasLower = StringUtils::toLower(device.alias);
-    if (nodeDesc == aliasLower || nodeDesc.contains(aliasLower) || nodeName.contains(aliasLower)) {
-      return true;
+    const std::string normAlias = normalizeAudioMatchText(device.alias);
+    if (!normAlias.empty()) {
+      const std::string normDesc = normalizeAudioMatchText(node.description);
+      const std::string normName = normalizeAudioMatchText(node.name);
+      if (normDesc == normAlias || normDesc.contains(normAlias) || normName.contains(normAlias)) {
+        return true;
+      }
     }
   }
 
@@ -248,25 +280,60 @@ const BluetoothDeviceInfo* findActiveBluetoothAudioDevice(
     std::span<const BluetoothDeviceInfo> devices, const AudioNode* defaultSink, const AudioNode* defaultSource
 ) {
   auto isAudioEligible = [](const BluetoothDeviceInfo& d) { return d.connected && !d.availableAudioProfiles.empty(); };
+  auto isActiveAudio = [&](const BluetoothDeviceInfo& d) {
+    return isAudioEligible(d) && d.activeAudioProfile != "off";
+  };
+  auto isActiveAudioWithDsp = [&](const BluetoothDeviceInfo& d) {
+    return isActiveAudio(d) && !d.audioDspDevice.empty();
+  };
 
-  if (defaultSink != nullptr) {
+  auto findMatchingNode = [&](const AudioNode* node, const auto& predicate) -> const BluetoothDeviceInfo* {
+    if (node == nullptr) {
+      return nullptr;
+    }
     for (const auto& d : devices) {
-      if (isAudioEligible(d) && audioNodeMatchesBluetoothDevice(*defaultSink, d)) {
+      if (predicate(d) && audioNodeMatchesBluetoothDevice(*node, d)) {
         return &d;
       }
     }
+    if (isBsdBluezVirtualNode(*node)) {
+      for (const auto& d : devices) {
+        if (predicate(d)) {
+          return &d;
+        }
+      }
+    }
+    return nullptr;
+  };
+
+  auto findActiveForNode = [&](const AudioNode* node) -> const BluetoothDeviceInfo* {
+    if (const auto* match = findMatchingNode(node, isActiveAudioWithDsp); match != nullptr) {
+      return match;
+    }
+    return findMatchingNode(node, isActiveAudio);
+  };
+
+  if (const auto* match = findActiveForNode(defaultSink); match != nullptr) {
+    return match;
+  }
+  if (const auto* match = findActiveForNode(defaultSource); match != nullptr) {
+    return match;
+  }
+  if (const auto* match = findMatchingNode(defaultSink, isAudioEligible); match != nullptr) {
+    return match;
+  }
+  if (const auto* match = findMatchingNode(defaultSource, isAudioEligible); match != nullptr) {
+    return match;
   }
 
-  if (defaultSource != nullptr) {
-    for (const auto& d : devices) {
-      if (isAudioEligible(d) && audioNodeMatchesBluetoothDevice(*defaultSource, d)) {
-        return &d;
-      }
+  for (const auto& d : devices) {
+    if (isActiveAudioWithDsp(d)) {
+      return &d;
     }
   }
 
   for (const auto& d : devices) {
-    if (isAudioEligible(d) && d.activeAudioProfile != "off") {
+    if (isActiveAudio(d)) {
       return &d;
     }
   }

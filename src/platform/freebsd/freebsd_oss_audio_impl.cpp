@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -16,18 +17,18 @@
 #include <format>
 #include <memory>
 #include <nlohmann/json.hpp>
+#include <span>
 #include <string>
 #include <string_view>
+#include <unistd.h>
 #include <unordered_map>
 #include <utility>
 
 #ifdef __FreeBSD__
-#include <cerrno>
 #include <csignal>
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
-#include <unistd.h>
 extern "C" {
 #include <mixer.h>
 }
@@ -333,27 +334,47 @@ namespace freebsd_oss {
     return static_cast<int>(id - kSourceIdBase);
   }
 
-  bool isRelevantPulseSubscribeLine(std::string_view line) noexcept {
+  PulseSubscribeEventKind classifyPulseSubscribeLine(std::string_view line) noexcept {
     while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' ' || line.back() == '\t')) {
       line.remove_suffix(1);
     }
-    if (!line.starts_with("Event ")) {
-      return false;
+    constexpr std::string_view kPrefix = "Event ";
+    if (!line.starts_with(kPrefix)) {
+      return PulseSubscribeEventKind::None;
     }
-    const std::size_t onPos = line.find(" on ");
+    const std::size_t onPos = line.find(" on ", kPrefix.size());
     if (onPos == std::string_view::npos) {
-      return false;
+      return PulseSubscribeEventKind::None;
     }
+    const std::string_view eventKind = line.substr(kPrefix.size(), onPos - kPrefix.size());
     const std::string_view rest = line.substr(onPos + 4);
+
+    auto matchesAnyType = [rest](std::span<const std::string_view> types) noexcept {
+      return std::ranges::any_of(types, [rest](std::string_view type) {
+        return rest == type || (rest.starts_with(type) && rest[type.size()] == ' ');
+      });
+    };
+
+    static constexpr std::array<std::string_view, 4> kTopologyTypes = {
+        "sink",
+        "source",
+        "sink-input",
+        "card",
+    };
     static constexpr std::array<std::string_view, 6> kRelevantTypes = {
         "sink", "source", "sink-input", "source-output", "server", "card",
     };
-    return std::ranges::any_of(kRelevantTypes, [rest](std::string_view type) {
-      return rest == type || (rest.starts_with(type) && rest[type.size()] == ' ');
-    });
+
+    if ((eventKind == "'new'" || eventKind == "'remove'") && matchesAnyType(kTopologyTypes)) {
+      return PulseSubscribeEventKind::Topology;
+    }
+    if (matchesAnyType(kRelevantTypes)) {
+      return PulseSubscribeEventKind::Change;
+    }
+    return PulseSubscribeEventKind::None;
   }
 
-  bool consumePulseSubscribeChunk(std::string& buffer, std::string_view chunk) {
+  PulseSubscribeEventKind consumePulseSubscribeChunkKind(std::string& buffer, std::string_view chunk) {
     if (buffer.size() + chunk.size() > kMaxPulseSubscribeBufBytes) {
       buffer.clear();
     }
@@ -362,7 +383,7 @@ namespace freebsd_oss {
     }
     buffer.append(chunk);
 
-    bool relevant = false;
+    auto result = PulseSubscribeEventKind::None;
     std::size_t pos = 0;
     while (true) {
       const std::size_t nl = buffer.find('\n', pos);
@@ -370,15 +391,21 @@ namespace freebsd_oss {
         break;
       }
       const std::string_view line(buffer.data() + pos, nl - pos);
-      if (isRelevantPulseSubscribeLine(line)) {
-        relevant = true;
-      }
+      result = mergePulseSubscribeEvent(result, classifyPulseSubscribeLine(line));
       pos = nl + 1;
     }
     if (pos > 0) {
       buffer.erase(0, pos);
     }
-    return relevant;
+    return result;
+  }
+
+  bool isRelevantPulseSubscribeLine(std::string_view line) noexcept {
+    return classifyPulseSubscribeLine(line) != PulseSubscribeEventKind::None;
+  }
+
+  bool consumePulseSubscribeChunk(std::string& buffer, std::string_view chunk) {
+    return consumePulseSubscribeChunkKind(buffer, chunk) != PulseSubscribeEventKind::None;
   }
 
   AudioState buildAudioState(const OssProbeResult& probe, std::optional<int> selectedSourceUnit) {
@@ -727,7 +754,9 @@ FreebsdOssAudioOps FreebsdOssAudioImpl::defaultOps() {
 }
 
 FreebsdOssAudioImpl::FreebsdOssAudioImpl(FreebsdOssAudioOps ops) : m_ops(std::move(ops)) {
-  if (m_ops.enablePulseSubscribe) {
+  if (m_ops.pulseSubscribeFd >= 0) {
+    m_pulseSubscribeFd = m_ops.pulseSubscribeFd;
+  } else if (m_ops.enablePulseSubscribe) {
     startPulseSubscriber();
   }
   refreshFromOps(false);
@@ -782,17 +811,21 @@ void FreebsdOssAudioImpl::startPulseSubscriber() noexcept {
   }
   (void)::close(fds[1]);
   m_pulseSubscribeFd = fds[0];
+  m_ownsPulseSubscribeFd = true;
   m_pulseSubscribePid = static_cast<std::int64_t>(child);
 #endif
 }
 
 void FreebsdOssAudioImpl::stopPulseSubscriber() noexcept {
   m_pulseSubscribeBuf.clear();
-#ifdef __FreeBSD__
   if (m_pulseSubscribeFd >= 0) {
-    (void)::close(m_pulseSubscribeFd);
+    if (m_ownsPulseSubscribeFd) {
+      (void)::close(m_pulseSubscribeFd);
+    }
     m_pulseSubscribeFd = -1;
+    m_ownsPulseSubscribeFd = false;
   }
+#ifdef __FreeBSD__
   if (m_pulseSubscribePid > 0) {
     const pid_t pid = static_cast<pid_t>(m_pulseSubscribePid);
     (void)::kill(pid, SIGTERM);
@@ -827,26 +860,26 @@ int FreebsdOssAudioImpl::pollTimeoutMs() const noexcept {
 }
 
 void FreebsdOssAudioImpl::dispatch() {
-  bool pulseSignaled = false;
+  auto pulseEvent = freebsd_oss::PulseSubscribeEventKind::None;
   bool pulseEof = false;
-#ifdef __FreeBSD__
   if (m_pulseSubscribeFd >= 0) {
     std::array<char, 512> buf{};
     for (;;) {
       const ssize_t n = ::read(m_pulseSubscribeFd, buf.data(), buf.size());
       if (n > 0) {
-        if (freebsd_oss::consumePulseSubscribeChunk(
+        pulseEvent = freebsd_oss::mergePulseSubscribeEvent(
+            pulseEvent,
+            freebsd_oss::consumePulseSubscribeChunkKind(
                 m_pulseSubscribeBuf, std::string_view(buf.data(), static_cast<std::size_t>(n))
-            )) {
-          pulseSignaled = true;
-        }
+            )
+        );
         continue;
       }
       if (n == 0) {
         if (!m_pulseSubscribeBuf.empty()) {
-          if (freebsd_oss::isRelevantPulseSubscribeLine(m_pulseSubscribeBuf)) {
-            pulseSignaled = true;
-          }
+          pulseEvent = freebsd_oss::mergePulseSubscribeEvent(
+              pulseEvent, freebsd_oss::classifyPulseSubscribeLine(m_pulseSubscribeBuf)
+          );
           m_pulseSubscribeBuf.clear();
         }
         stopPulseSubscriber();
@@ -862,13 +895,13 @@ void FreebsdOssAudioImpl::dispatch() {
       break;
     }
   }
-#endif
   const auto now = std::chrono::steady_clock::now();
   const bool inControlCooldown = m_lastControlRefreshAt != std::chrono::steady_clock::time_point{}
       && (now - m_lastControlRefreshAt) < kSelfSubscribeCooldown;
-  if (pulseSignaled && inControlCooldown) {
-    pulseSignaled = false;
-  }
+  // Self-triggered volume/mute/default changes emit 'change' echoes within kSelfSubscribeCooldown,
+  // while 'new'/'remove' topology events (e.g. bsdbluez-applet loading module-oss) must trigger immediately.
+  const bool pulseSignaled = pulseEvent == freebsd_oss::PulseSubscribeEventKind::Topology
+      || (pulseEvent == freebsd_oss::PulseSubscribeEventKind::Change && !inControlCooldown);
   if (!pulseSignaled && !pulseEof && (now - m_lastPollAt) < activePollInterval()) {
     return;
   }

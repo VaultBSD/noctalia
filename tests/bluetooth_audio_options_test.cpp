@@ -161,5 +161,81 @@ int main(int argc, char* argv[]) {
     TEST_CHECK(findActiveBluetoothAudioDevice(onlyDisconnected, &internalSpeakerSink, nullptr) == nullptr);
   }
 
+  // Quote/apostrophe/backslash normalization & bsdbluez_headset active-audio preference.
+  {
+    BluetoothDeviceInfo offIdle;
+    offIdle.path = "/org/bluez/hci0/dev_10_20_30_40_50_60";
+    offIdle.address = "10:20:30:40:50:60";
+    offIdle.alias = "Vasyl's AirPods";
+    offIdle.connected = true;
+    offIdle.availableAudioProfiles = {"a2dp_sink", "hfp_hf", "off"};
+    offIdle.activeAudioProfile = "off";
+    offIdle.audioDspDevice = "";
+
+    BluetoothDeviceInfo activeAirpods;
+    activeAirpods.path = "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF";
+    activeAirpods.address = "AA:BB:CC:DD:EE:FF";
+    activeAirpods.alias = "Vasyl's AirPods";
+    activeAirpods.connected = true;
+    activeAirpods.availableAudioProfiles = {"a2dp_sink", "hfp_hf", "off"};
+    activeAirpods.activeAudioProfile = "a2dp_sink";
+    activeAirpods.audioDspDevice = "/dev/dsp.bta2dp";
+
+    BluetoothDeviceInfo quotedDevice;
+    quotedDevice.path = "/org/bluez/hci0/dev_77_88_99_AA_BB_CC";
+    quotedDevice.address = "77:88:99:AA:BB:CC";
+    quotedDevice.alias = R"(Studio "Pro"\Headset)";
+    quotedDevice.connected = true;
+    quotedDevice.availableAudioProfiles = {"a2dp_sink", "off"};
+    quotedDevice.activeAudioProfile = "a2dp_sink";
+
+    AudioNode sanitizedSink;
+    sanitizedSink.name = "bsdbluez_headset";
+    sanitizedSink.description = "Vasyl s AirPods";
+    TEST_CHECK(audioNodeMatchesBluetoothDevice(sanitizedSink, activeAirpods));
+
+    AudioNode sanitizedQuotedSink;
+    sanitizedQuotedSink.name = "bsdbluez_headset";
+    sanitizedQuotedSink.description = "Studio  Pro Headset";
+    TEST_CHECK(audioNodeMatchesBluetoothDevice(sanitizedQuotedSink, quotedDevice));
+
+    BluetoothDeviceInfo punctOnly;
+    punctOnly.address = "99:99:99:99:99:99";
+    punctOnly.alias = "'\"\\ ";
+    TEST_CHECK(!audioNodeMatchesBluetoothDevice(sanitizedSink, punctOnly));
+
+    // Even when an idle/off BT device appears first with the same alias (or matching description),
+    // bsdbluez_headset selects the device with activeAudioProfile != "off" and non-empty audioDspDevice.
+    const std::vector<BluetoothDeviceInfo> sameAliasDevs{offIdle, activeAirpods};
+    TEST_CHECK(findActiveBluetoothAudioDevice(sameAliasDevs, &sanitizedSink, nullptr) == &sameAliasDevs[1]);
+
+    BluetoothDeviceInfo offNamedIdle = offIdle;
+    offNamedIdle.alias = "Idle Headset";
+    BluetoothDeviceInfo activeNamedAirpods = activeAirpods;
+    activeNamedAirpods.alias = "Other AirPods";
+    AudioNode staleDescVirtualSink;
+    staleDescVirtualSink.name = "bsdbluez_headset";
+    staleDescVirtualSink.description = "Idle Headset";
+    const std::vector<BluetoothDeviceInfo> staleDescDevs{offNamedIdle, activeNamedAirpods};
+    TEST_CHECK(findActiveBluetoothAudioDevice(staleDescDevs, &staleDescVirtualSink, nullptr) == &staleDescDevs[1]);
+
+    // Also works when only defaultSource is bsdbluez_headset_mic.
+    AudioNode internalSpeaker;
+    internalSpeaker.name = "oss_output.dsp0";
+    internalSpeaker.description = "Built-in Audio";
+    AudioNode virtualMic;
+    virtualMic.name = "bsdbluez_headset_mic";
+    virtualMic.description = "Vasyl s AirPods";
+    TEST_CHECK(findActiveBluetoothAudioDevice(sameAliasDevs, &internalSpeaker, &virtualMic) == &sameAliasDevs[1]);
+
+    // When multiple active devices exist, prefer the one with a populated audioDspDevice.
+    BluetoothDeviceInfo activeNoDsp = activeAirpods;
+    activeNoDsp.path = "/org/bluez/hci0/dev_01_02_03_04_05_06";
+    activeNoDsp.address = "01:02:03:04:05:06";
+    activeNoDsp.audioDspDevice = "";
+    const std::vector<BluetoothDeviceInfo> activeNoDspFirst{activeNoDsp, activeAirpods};
+    TEST_CHECK(findActiveBluetoothAudioDevice(activeNoDspFirst, &sanitizedSink, nullptr) == &activeNoDspFirst[1]);
+  }
+
   return 0;
 }
