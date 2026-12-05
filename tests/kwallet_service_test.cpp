@@ -285,6 +285,10 @@ namespace {
     std::filesystem::create_symlink(validPath, symlinkPath);
     TEST_CHECK(!noctalia::kwallet::readKwalletSalt(symlinkPath).has_value());
 
+    const auto fifoPath = dir.path() / "fifo.salt";
+    TEST_CHECK(::mkfifo(fifoPath.c_str(), 0600) == 0);
+    TEST_CHECK(!noctalia::kwallet::readKwalletSalt(fifoPath).has_value());
+
     TEST_CHECK(!noctalia::kwallet::readKwalletSalt(dir.path() / "missing.salt").has_value());
   }
 

@@ -265,11 +265,15 @@ namespace noctalia::kwallet {
       if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {
         return false;
       }
-      struct stat st{};
-      if (::lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid()) {
+      const ScopedFd dirFd(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+      if (!dirFd.valid()) {
         return false;
       }
-      if ((st.st_mode & 0777) != 0700 && ::chmod(dir.c_str(), 0700) != 0) {
+      struct stat st{};
+      if (::fstat(dirFd.get(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid()) {
+        return false;
+      }
+      if ((st.st_mode & 0777) != 0700 && ::fchmod(dirFd.get(), 0700) != 0) {
         return false;
       }
       return true;
@@ -315,17 +319,32 @@ namespace noctalia::kwallet {
       if (intermediate > 0) {
         statusWrite.reset();
         int status = 0;
-        while (::waitpid(intermediate, &status, 0) < 0 && errno == EINTR) {
-        }
-        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        pid_t waited = -1;
+        do {
+          waited = ::waitpid(intermediate, &status, 0);
+        } while (waited < 0 && errno == EINTR);
+        if (waited != intermediate || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
           return false;
         }
-        int execErrno = 0;
-        const ssize_t n = ::read(statusRead.get(), &execErrno, sizeof(execErrno));
-        if (n == 0) {
+        std::array<std::uint8_t, sizeof(int)> errnoBuf{};
+        std::size_t totalRead = 0;
+        while (totalRead < errnoBuf.size()) {
+          const ssize_t n = ::read(statusRead.get(), errnoBuf.data() + totalRead, errnoBuf.size() - totalRead);
+          if (n > 0) {
+            totalRead += static_cast<std::size_t>(n);
+          } else if (n == 0) {
+            break;
+          } else if (errno != EINTR) {
+            kLog.warn("failed to execute '{}': exec status read failed: {}", daemonStr, std::strerror(errno));
+            return false;
+          }
+        }
+        if (totalRead == 0) {
           return true;
         }
-        if (n == static_cast<ssize_t>(sizeof(execErrno))) {
+        if (totalRead == errnoBuf.size()) {
+          int execErrno = 0;
+          std::memcpy(&execErrno, errnoBuf.data(), sizeof(execErrno));
           kLog.warn("failed to execute '{}': {}", daemonStr, std::strerror(execErrno));
         } else {
           kLog.warn("failed to execute '{}': exec status unavailable", daemonStr);
@@ -488,7 +507,7 @@ namespace noctalia::kwallet {
     if (saltPath.empty()) {
       return std::nullopt;
     }
-    const ScopedFd fd(::open(saltPath.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+    const ScopedFd fd(::open(saltPath.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
     if (!fd.valid()) {
       return std::nullopt;
     }

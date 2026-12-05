@@ -371,7 +371,8 @@ void Application::initLockScreenAndSession() {
         if (m_screenSaverService != nullptr) {
           m_screenSaverService->emitActiveChanged(true);
         }
-        if (m_configService.config().lockscreen.lockKwalletOnLock) {
+        const auto& lockCfg = m_configService.config().lockscreen;
+        if (lockCfg.unlockKwallet && lockCfg.lockKwalletOnLock) {
           std::thread([] { (void)noctalia::kwallet::lockKwalletOnSessionBus(); }).detach();
         }
       },
