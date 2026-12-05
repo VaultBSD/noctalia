@@ -17,6 +17,7 @@
 #include "shell/panel/panel_manager.h"
 #include "shell/tooltip/tooltip_manager.h"
 #include "shell/wallpaper/panel/wallpaper_tile.h"
+#include "shell/wallpaper/wallpaper.h"
 #include "shell/wallpaper/wallpaper_paths.h"
 #include "shell/wayland/layer_shell.h"
 #include "theme/builtin_palettes.h"
@@ -1060,7 +1061,8 @@ void WallpaperPanel::doUpdate(Renderer& renderer) {
     return;
   }
 
-  if (m_externalRefreshPending || hasExternalStateChanged()) {
+  m_externalRefreshPending = false;
+  if (hasExternalStateChanged()) {
     syncFromExternalState();
   }
 
@@ -1216,28 +1218,37 @@ bool WallpaperPanel::handleGlobalKey(
 
   auto& dispatcher = PanelManager::instance().inputDispatcher();
   InputArea* focused = dispatcher.focusedArea();
+  const auto focusGrid = [&] {
+    if (m_grid == nullptr || m_grid->focusArea() == nullptr) {
+      return false;
+    }
+    dispatcher.setFocus(m_grid->focusArea());
+    if (!hasVisibleSelection() && !m_visibleEntries.empty()) {
+      selectVisibleIndex(0);
+    }
+    return true;
+  };
 
-  if (m_themeModeSegmented != nullptr && focused == m_themeModeSegmented->focusArea()) {
+  if (m_themeModeSegmented != nullptr
+      && focused == m_themeModeSegmented->focusArea()
+      && KeybindMatcher::matches(KeybindAction::Down, sym, modifiers)
+      && focusGrid()) {
+    return true;
+  }
+
+  if (m_variantTargetSegmented != nullptr && focused == m_variantTargetSegmented->focusArea()) {
     const bool moveIntoGrid = KeybindMatcher::matches(KeybindAction::Down, sym, modifiers)
         || KeybindMatcher::matches(KeybindAction::TabNext, sym, modifiers);
-    if (moveIntoGrid && m_grid != nullptr && m_grid->focusArea() != nullptr) {
-      dispatcher.setFocus(m_grid->focusArea());
-      if (!hasVisibleSelection() && !m_visibleEntries.empty()) {
-        selectVisibleIndex(0);
-      }
+    if (moveIntoGrid && focusGrid()) {
       return true;
     }
   }
 
-  if (m_paletteSourceSegmented != nullptr && focused == m_paletteSourceSegmented->focusArea()) {
-    const bool moveIntoGrid = KeybindMatcher::matches(KeybindAction::Down, sym, modifiers);
-    if (moveIntoGrid && m_grid != nullptr && m_grid->focusArea() != nullptr) {
-      dispatcher.setFocus(m_grid->focusArea());
-      if (!hasVisibleSelection() && !m_visibleEntries.empty()) {
-        selectVisibleIndex(0);
-      }
-      return true;
-    }
+  if (m_paletteSourceSegmented != nullptr
+      && focused == m_paletteSourceSegmented->focusArea()
+      && KeybindMatcher::matches(KeybindAction::Down, sym, modifiers)
+      && focusGrid()) {
+    return true;
   }
 
   if (focused != nullptr && !isDescendantOf(focused, m_grid)) {
@@ -1283,9 +1294,7 @@ std::filesystem::path WallpaperPanel::rootDirectoryForSelection() const {
     return {};
   }
   const auto& wp = m_config->config().wallpaper;
-  const ThemeMode configured = shellThemeMode(m_config->config().theme);
-  const bool isLight = m_themeService != nullptr ? m_themeService->isLightMode() : configured == ThemeMode::Light;
-  const ThemeMode mode = wallpaper::effectiveThemeMode(configured, isLight);
+  const ThemeMode mode = Wallpaper::resolveVariantThemeMode(m_themeService, m_config);
 
   const auto& choice = m_monitorChoices[m_selectedMonitorIndex];
   if (choice.connector.empty() || !wp.perMonitorDirectories) {

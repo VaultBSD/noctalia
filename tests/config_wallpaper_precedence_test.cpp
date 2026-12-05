@@ -368,11 +368,15 @@ namespace {
 
     {
       ConfigService config;
+      int wallpaperCallbackCount = 0;
+      config.setWallpaperChangeCallback([&] { ++wallpaperCallbackCount; });
       TEST_CHECK(!config.config().wallpaper.themeAware);
       TEST_CHECK(config.getDefaultWallpaperPath() == "/tmp/active.png");
 
-      // Assigning Light variant on DP-1 auto-enables theme_aware without overwriting active path or Dark variant.
+      // Assigning Light variant on DP-1 auto-enables theme_aware without overwriting active path or Dark variant,
+      // and without spuriously firing m_wallpaperChangeCallback directly (Wallpaper::reload() handles active updates).
       config.setThemeVariantWallpaper("DP-1", "/tmp/dp1-light.png", ThemeMode::Light, true);
+      TEST_CHECK(wallpaperCallbackCount == 0);
       TEST_CHECK(config.config().wallpaper.themeAware);
       TEST_CHECK(config.getDefaultWallpaperPath() == "/tmp/active.png");
       TEST_CHECK(config.getWallpaperPath("DP-1") == "/tmp/active.png");
@@ -387,6 +391,7 @@ namespace {
 
       // Assigning global Dark variant preserves DP-1 Light override.
       config.setThemeVariantWallpaper(std::nullopt, "/tmp/global-dark.png", ThemeMode::Dark, true);
+      TEST_CHECK(wallpaperCallbackCount == 0);
       TEST_CHECK(config.config().wallpaper.wallpaperDark == "/tmp/global-dark.png");
       TEST_CHECK(
           config.config().wallpaper.monitorOverrides[0].wallpaperLight
@@ -395,11 +400,13 @@ namespace {
 
       // Assigning global Light variant updates wallpaper_light and clears DP-1 Light shadowing.
       config.setThemeVariantWallpaper(std::nullopt, "/tmp/global-light.png", ThemeMode::Light, true);
+      TEST_CHECK(wallpaperCallbackCount == 0);
       TEST_CHECK(config.config().wallpaper.wallpaperLight == "/tmp/global-light.png");
       TEST_CHECK(config.config().wallpaper.monitorOverrides[0].wallpaperLight == std::optional<std::string>{""});
 
       // ThemeMode::Auto is ignored safely.
       config.setThemeVariantWallpaper(std::nullopt, "/tmp/ignored.png", ThemeMode::Auto, true);
+      TEST_CHECK(wallpaperCallbackCount == 0);
       TEST_CHECK(config.config().wallpaper.wallpaperLight == "/tmp/global-light.png");
       TEST_CHECK(config.config().wallpaper.wallpaperDark == "/tmp/global-dark.png");
     }

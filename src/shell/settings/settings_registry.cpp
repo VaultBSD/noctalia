@@ -242,7 +242,7 @@ namespace settings {
   std::optional<std::vector<std::string>>
   companionThemeAwarePathForVariantOverride(const std::vector<std::string>& path, const ConfigOverrideValue& value) {
     const auto* str = std::get_if<std::string>(&value);
-    if (str == nullptr || str->empty()) {
+    if (str == nullptr || StringUtils::trim(*str).empty()) {
       return std::nullopt;
     }
     if (path.size() == 2 && path[0] == "cursor" && (path[1] == "light_theme" || path[1] == "dark_theme")) {

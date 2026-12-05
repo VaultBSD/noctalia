@@ -2352,9 +2352,6 @@ void ConfigService::setThemeVariantWallpaper(
 
   loadAll();
   fireReloadCallbacks();
-  if (m_wallpaperChangeCallback) {
-    m_wallpaperChangeCallback();
-  }
 }
 
 void ConfigService::setWallpaperPath(
@@ -2853,9 +2850,6 @@ void ConfigService::applyWallpaperSelection(
 
   loadAll();
   fireReloadCallbacks();
-  if (m_wallpaperChangeCallback) {
-    m_wallpaperChangeCallback();
-  }
 }
 
 bool ConfigService::writeOverridesToFile(const OverrideDiagnostics& known) {

@@ -64,6 +64,9 @@ int main() {
       !settings::companionThemeAwarePathForVariantOverride({"cursor", "light_theme"}, std::string("")).has_value()
   );
   TEST_CHECK(
+      !settings::companionThemeAwarePathForVariantOverride({"cursor", "dark_theme"}, std::string("   \t")).has_value()
+  );
+  TEST_CHECK(
       !settings::companionThemeAwarePathForVariantOverride({"cursor", "theme"}, std::string("Adwaita")).has_value()
   );
 
@@ -90,6 +93,8 @@ int main() {
       == std::optional<std::vector<std::string>>{{"wallpaper", "theme_aware"}}
   );
   TEST_CHECK(!settings::companionThemeAwarePathForVariantOverride({"wallpaper", "wallpaper_light"}, std::string(""))
+                  .has_value());
+  TEST_CHECK(!settings::companionThemeAwarePathForVariantOverride({"wallpaper", "wallpaper_dark"}, std::string("   \n"))
                   .has_value());
   TEST_CHECK(!settings::companionThemeAwarePathForVariantOverride({"wallpaper", "directory"}, std::string("/tmp/pics"))
                   .has_value());

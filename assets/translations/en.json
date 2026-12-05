@@ -5637,7 +5637,6 @@
       "target-light": "Light",
       "target-light-tooltip": "Assign selection to Light mode wallpaper",
       "theme-aware": "Auto Light/Dark",
-      "theme-aware-tooltip": "Switch wallpaper automatically when Light or Dark mode changes",
       "title": "Wallpaper",
       "unfavorite-current": "Remove current wallpaper from favorites",
       "variant-badge-both": "Light & Dark mode wallpaper",

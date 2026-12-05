@@ -184,6 +184,7 @@ WallpaperTile::WallpaperTile(float cellWidth, float cellHeight, float contentSca
           .participatesInLayout = false,
       })
   );
+  m_modeBadge->setExcludeSubtreeFromTabOrder(true);
 
   m_thumbHost->addChild(
       ui::button({
@@ -200,6 +201,7 @@ WallpaperTile::WallpaperTile(float cellWidth, float cellHeight, float contentSca
           .participatesInLayout = false,
       })
   );
+  m_lightBadge->setExcludeSubtreeFromTabOrder(true);
 
   m_thumbHost->addChild(
       ui::button({
@@ -216,6 +218,7 @@ WallpaperTile::WallpaperTile(float cellWidth, float cellHeight, float contentSca
           .participatesInLayout = false,
       })
   );
+  m_darkBadge->setExcludeSubtreeFromTabOrder(true);
 
   m_layout->addChild(
       ui::label({

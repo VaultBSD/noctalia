@@ -1022,11 +1022,7 @@ void Wallpaper::setAutomationGate(std::function<bool()> gate) { m_automationGate
 
 bool Wallpaper::automationAllowed() const noexcept { return !m_automationGate || m_automationGate(); }
 
-ThemeMode Wallpaper::directoryThemeMode() const noexcept {
-  const ThemeMode configured = m_config != nullptr ? shellThemeMode(m_config->config().theme) : ThemeMode::Dark;
-  const bool isLight = m_themeService != nullptr ? m_themeService->isLightMode() : configured == ThemeMode::Light;
-  return wallpaper::effectiveThemeMode(configured, isLight);
-}
+ThemeMode Wallpaper::directoryThemeMode() const noexcept { return resolveVariantThemeMode(m_themeService, m_config); }
 
 ThemeMode Wallpaper::resolveVariantThemeMode(
     const noctalia::theme::ThemeService* themeService, const ConfigService* config
