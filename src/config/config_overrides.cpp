@@ -2270,10 +2270,10 @@ void ConfigService::setWallpaperChangeCallback(ChangeCallback callback) {
   m_wallpaperChangeCallback = std::move(callback);
 }
 
-bool ConfigService::updateThemeVariantWallpaperOverride(
+bool ConfigService::setThemeVariantWallpaperOverride(
     const std::optional<std::string>& connectorName, const std::string& path, ThemeMode variant
 ) {
-  if (!m_config.wallpaper.themeAware || (variant != ThemeMode::Light && variant != ThemeMode::Dark)) {
+  if (variant != ThemeMode::Light && variant != ThemeMode::Dark) {
     return false;
   }
 
@@ -2314,6 +2314,47 @@ bool ConfigService::updateThemeVariantWallpaperOverride(
     }
   }
   return updated;
+}
+
+bool ConfigService::updateThemeVariantWallpaperOverride(
+    const std::optional<std::string>& connectorName, const std::string& path, ThemeMode variant
+) {
+  if (!m_config.wallpaper.themeAware) {
+    return false;
+  }
+  return setThemeVariantWallpaperOverride(connectorName, path, variant);
+}
+
+void ConfigService::setThemeVariantWallpaper(
+    const std::optional<std::string>& connectorName, const std::string& path, ThemeMode variant, bool enableThemeAware
+) {
+  if (m_overridesPath.empty() || (variant != ThemeMode::Light && variant != ThemeMode::Dark)) {
+    return;
+  }
+
+  bool changed = false;
+  auto* wallpaperTbl = ensureTable(m_overridesTable, "wallpaper");
+  if (enableThemeAware && !m_config.wallpaper.themeAware) {
+    wallpaperTbl->insert_or_assign("theme_aware", true);
+    changed = true;
+  }
+  if (setThemeVariantWallpaperOverride(connectorName, path, variant)) {
+    changed = true;
+  }
+  if (!changed) {
+    return;
+  }
+
+  if (!writeOverridesToFile()) {
+    kLog.warn("failed to write {}", m_overridesPath);
+    return;
+  }
+
+  loadAll();
+  fireReloadCallbacks();
+  if (m_wallpaperChangeCallback) {
+    m_wallpaperChangeCallback();
+  }
 }
 
 void ConfigService::setWallpaperPath(

@@ -350,6 +350,88 @@ namespace {
     std::filesystem::remove_all(root);
   }
 
+  void checkSetThemeVariantWallpaper() {
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / ("noctalia-wallpaper-set-variant-" + std::to_string(::getpid()));
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / "config" / "noctalia");
+    std::filesystem::create_directories(root / "state" / "noctalia");
+    std::filesystem::create_directories(root / "data");
+    ::setenv("NOCTALIA_CONFIG_HOME", (root / "config").c_str(), 1);
+    ::setenv("NOCTALIA_STATE_HOME", (root / "state").c_str(), 1);
+    ::setenv("NOCTALIA_DATA_HOME", (root / "data").c_str(), 1);
+
+    {
+      std::ofstream out(root / "config" / "noctalia" / "config.toml", std::ios::trunc);
+      out << "[wallpaper]\nenabled = true\ntheme_aware = false\n\n[wallpaper.default]\npath = \"/tmp/active.png\"\n";
+    }
+
+    {
+      ConfigService config;
+      TEST_CHECK(!config.config().wallpaper.themeAware);
+      TEST_CHECK(config.getDefaultWallpaperPath() == "/tmp/active.png");
+
+      // Assigning Light variant on DP-1 auto-enables theme_aware without overwriting active path or Dark variant.
+      config.setThemeVariantWallpaper("DP-1", "/tmp/dp1-light.png", ThemeMode::Light, true);
+      TEST_CHECK(config.config().wallpaper.themeAware);
+      TEST_CHECK(config.getDefaultWallpaperPath() == "/tmp/active.png");
+      TEST_CHECK(config.getWallpaperPath("DP-1") == "/tmp/active.png");
+      TEST_CHECK(config.config().wallpaper.wallpaperLight.empty());
+      TEST_CHECK(config.config().wallpaper.wallpaperDark.empty());
+      TEST_CHECK(config.config().wallpaper.monitorOverrides.size() == 1);
+      TEST_CHECK(config.config().wallpaper.monitorOverrides[0].match == "DP-1");
+      TEST_CHECK(
+          config.config().wallpaper.monitorOverrides[0].wallpaperLight
+          == std::optional<std::string>{"/tmp/dp1-light.png"}
+      );
+
+      // Assigning global Dark variant preserves DP-1 Light override.
+      config.setThemeVariantWallpaper(std::nullopt, "/tmp/global-dark.png", ThemeMode::Dark, true);
+      TEST_CHECK(config.config().wallpaper.wallpaperDark == "/tmp/global-dark.png");
+      TEST_CHECK(
+          config.config().wallpaper.monitorOverrides[0].wallpaperLight
+          == std::optional<std::string>{"/tmp/dp1-light.png"}
+      );
+
+      // Assigning global Light variant updates wallpaper_light and clears DP-1 Light shadowing.
+      config.setThemeVariantWallpaper(std::nullopt, "/tmp/global-light.png", ThemeMode::Light, true);
+      TEST_CHECK(config.config().wallpaper.wallpaperLight == "/tmp/global-light.png");
+      TEST_CHECK(config.config().wallpaper.monitorOverrides[0].wallpaperLight == std::optional<std::string>{""});
+
+      // ThemeMode::Auto is ignored safely.
+      config.setThemeVariantWallpaper(std::nullopt, "/tmp/ignored.png", ThemeMode::Auto, true);
+      TEST_CHECK(config.config().wallpaper.wallpaperLight == "/tmp/global-light.png");
+      TEST_CHECK(config.config().wallpaper.wallpaperDark == "/tmp/global-dark.png");
+    }
+
+    // Persists across restart and reload.
+    {
+      ConfigService reloaded;
+      TEST_CHECK(reloaded.config().wallpaper.themeAware);
+      TEST_CHECK(reloaded.config().wallpaper.wallpaperLight == "/tmp/global-light.png");
+      TEST_CHECK(reloaded.config().wallpaper.wallpaperDark == "/tmp/global-dark.png");
+      TEST_CHECK(reloaded.getDefaultWallpaperPath() == "/tmp/active.png");
+    }
+
+    // enableThemeAware = false leaves theme_aware disabled when configured off.
+    {
+      std::ofstream out(root / "state" / "noctalia" / "settings.toml", std::ios::trunc);
+      out << "[wallpaper]\ntheme_aware = false\n";
+    }
+    {
+      ConfigService config;
+      TEST_CHECK(!config.config().wallpaper.themeAware);
+      config.setThemeVariantWallpaper(std::nullopt, "/tmp/dark-only.png", ThemeMode::Dark, false);
+      TEST_CHECK(!config.config().wallpaper.themeAware);
+      TEST_CHECK(config.config().wallpaper.wallpaperDark == "/tmp/dark-only.png");
+    }
+
+    ::unsetenv("NOCTALIA_CONFIG_HOME");
+    ::unsetenv("NOCTALIA_STATE_HOME");
+    ::unsetenv("NOCTALIA_DATA_HOME");
+    std::filesystem::remove_all(root);
+  }
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -363,6 +445,7 @@ int main(int argc, char** argv) {
   checkFavoriteKeepsConfiguredPathOnSave();
   checkResolveThemeVariantWallpaper();
   checkThemeAwareWallpaperSelectionAndEnvExpansion();
+  checkSetThemeVariantWallpaper();
 
   return 0;
 }

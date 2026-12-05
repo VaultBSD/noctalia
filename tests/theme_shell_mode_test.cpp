@@ -5,6 +5,8 @@
 #include "config/config_service.h"
 #include "core/deferred_call.h"
 #include "net/http_client.h"
+#include "shell/wallpaper/wallpaper.h"
+#include "system/cursor_theme_service.h"
 #include "tests/test_check.h"
 #include "theme/theme_service.h"
 
@@ -22,6 +24,8 @@ namespace {
     std::string mode;        // ThemeService::resolvedMode()
     std::string shellMode;   // ThemeService::resolvedShellMode()
     bool shellLight = false; // ThemeService::isLightMode()
+    ThemeMode variantMode = ThemeMode::Dark;
+    std::string cursorTheme;
   };
 
   Resolution resolve(const std::filesystem::path& overridesPath, std::string_view themeToml) {
@@ -46,6 +50,14 @@ namespace {
     result.mode = std::string(theme.resolvedMode());
     result.shellMode = std::string(theme.resolvedShellMode());
     result.shellLight = theme.isLightMode();
+    result.variantMode = Wallpaper::resolveVariantThemeMode(&theme, &config);
+
+    CursorConfig cursorCfg;
+    cursorCfg.themeAware = true;
+    cursorCfg.theme = "FallbackCursor";
+    cursorCfg.lightTheme = "LightCursor";
+    cursorCfg.darkTheme = "DarkCursor";
+    result.cursorTheme = resolveEffectiveCursorTheme(cursorCfg, theme.resolvedMode() == "light");
     return result;
   }
 
@@ -74,22 +86,26 @@ int main() {
     TEST_CHECK(r.appliedMode == "light");
   }
 
-  // Pinned dark shell, light apps: only the shell palette is held back.
+  // Pinned dark shell, light apps: only the shell palette is held back; cursor & wallpaper follow desktop mode.
   {
     const Resolution r = resolve(overrides, "[theme]\nmode = \"light\"\nshell_mode = \"dark\"\n");
     TEST_CHECK(r.mode == "light");
     TEST_CHECK(r.shellMode == "dark");
     TEST_CHECK(!r.shellLight);
     TEST_CHECK(r.appliedMode == "light");
+    TEST_CHECK(r.variantMode == ThemeMode::Light);
+    TEST_CHECK(r.cursorTheme == "LightCursor");
   }
 
-  // The inverse pinning, so a light shell cannot leak into what apps are told.
+  // The inverse pinning, so a light shell cannot leak into apps, cursor, or variant wallpaper.
   {
     const Resolution r = resolve(overrides, "[theme]\nmode = \"dark\"\nshell_mode = \"light\"\n");
     TEST_CHECK(r.mode == "dark");
     TEST_CHECK(r.shellMode == "light");
     TEST_CHECK(r.shellLight);
     TEST_CHECK(r.appliedMode == "dark");
+    TEST_CHECK(r.variantMode == ThemeMode::Dark);
+    TEST_CHECK(r.cursorTheme == "DarkCursor");
   }
 
   // An unset shell_mode behaves like follow.
@@ -99,6 +115,24 @@ int main() {
     TEST_CHECK(r.shellMode == "dark");
     TEST_CHECK(!r.shellLight);
     TEST_CHECK(r.appliedMode == "dark");
+    TEST_CHECK(r.variantMode == ThemeMode::Dark);
+  }
+
+  // Fallback when ThemeService is null: Auto falls back to Dark, explicit Light stays Light.
+  {
+    {
+      std::ofstream out(overrides, std::ios::trunc);
+      out << "[theme]\nmode = \"auto\"\n";
+    }
+    ConfigService cfgAuto;
+    TEST_CHECK(Wallpaper::resolveVariantThemeMode(nullptr, &cfgAuto) == ThemeMode::Dark);
+
+    {
+      std::ofstream out(overrides, std::ios::trunc);
+      out << "[theme]\nmode = \"light\"\nshell_mode = \"dark\"\n";
+    }
+    ConfigService cfgLight;
+    TEST_CHECK(Wallpaper::resolveVariantThemeMode(nullptr, &cfgLight) == ThemeMode::Light);
   }
 
   std::filesystem::remove_all(root);

@@ -454,7 +454,7 @@ bool Wallpaper::initialize(
   resetAutomationState();
   m_wallpaperEnabled = true;
   m_lastWallpaperConfig = m_config->config().wallpaper;
-  applyThemeVariantWallpaper(directoryThemeMode() == ThemeMode::Light);
+  applyThemeVariantWallpaper(variantThemeMode() == ThemeMode::Light);
   applyStartupAutomation(
       std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count()
   );
@@ -511,7 +511,7 @@ void Wallpaper::reload() {
           || wallpaperConfig.wallpaperLight != previousConfig.wallpaperLight
           || wallpaperConfig.wallpaperDark != previousConfig.wallpaperDark
           || wallpaperConfig.monitorOverrides != previousConfig.monitorOverrides)) {
-    applyThemeVariantWallpaper(directoryThemeMode() == ThemeMode::Light);
+    applyThemeVariantWallpaper(variantThemeMode() == ThemeMode::Light);
   }
 }
 
@@ -520,7 +520,7 @@ void Wallpaper::onOutputChange() {
     return;
   }
   if (m_config->config().wallpaper.themeAware) {
-    applyThemeVariantWallpaper(directoryThemeMode() == ThemeMode::Light);
+    applyThemeVariantWallpaper(variantThemeMode() == ThemeMode::Light);
   }
   syncInstances();
   for (auto& inst : m_instances) {
@@ -682,9 +682,8 @@ void Wallpaper::applyResolvedWallpaper(const std::optional<std::string>& connect
   }
   notifyKdePlasmaWallpaper(resolvedPath, connector.value_or(""), output);
 
-  const std::optional<ThemeMode> activeVariant = m_themeService != nullptr
-      ? std::optional<ThemeMode>{m_themeService->isLightMode() ? ThemeMode::Light : ThemeMode::Dark}
-      : std::nullopt;
+  const std::optional<ThemeMode> activeVariant =
+      m_themeService != nullptr ? std::optional<ThemeMode>{variantThemeMode()} : std::nullopt;
 
   if (const WallpaperFavorite* favorite = m_config->wallpaperFavorite(resolvedPath); favorite != nullptr) {
     if (connector.has_value()) {
@@ -1028,6 +1027,18 @@ ThemeMode Wallpaper::directoryThemeMode() const noexcept {
   const bool isLight = m_themeService != nullptr ? m_themeService->isLightMode() : configured == ThemeMode::Light;
   return wallpaper::effectiveThemeMode(configured, isLight);
 }
+
+ThemeMode Wallpaper::resolveVariantThemeMode(
+    const noctalia::theme::ThemeService* themeService, const ConfigService* config
+) noexcept {
+  if (themeService != nullptr) {
+    return themeService->resolvedMode() == "light" ? ThemeMode::Light : ThemeMode::Dark;
+  }
+  const ThemeMode configured = config != nullptr ? config->config().theme.mode : ThemeMode::Dark;
+  return wallpaper::effectiveThemeMode(configured, false);
+}
+
+ThemeMode Wallpaper::variantThemeMode() const noexcept { return resolveVariantThemeMode(m_themeService, m_config); }
 
 std::string Wallpaper::pickRandomWallpaperPath(
     const std::vector<std::string>& candidates, const std::string& currentPath, std::string_view scope,

@@ -45,6 +45,12 @@ public:
     Random,
   };
 
+  enum class VariantTarget : std::uint8_t {
+    Active,
+    Light,
+    Dark,
+  };
+
   WallpaperPanel(
       WaylandConnection* wayland, ConfigService* config, ThumbnailService* thumbnails, WallpaperScanner* scanner,
       noctalia::theme::ThemeService* themeService = nullptr
@@ -84,13 +90,19 @@ private:
   void navigateUp();
   void applyWallpaperFromEntry(const WallpaperEntry& entry);
   void applyWallpaperPath(const std::string& path, const WallpaperFavorite* applyTheme);
+  void assignSelectedWallpaper(const std::string& path, const WallpaperFavorite* applyTheme);
   const WallpaperFavorite* favoriteThemeToApply(std::string_view path) const;
   WallpaperFavorite themeFromControls() const;
   WallpaperFavorite activeThemeSettings() const;
   void applyThemeFromControls();
   void toggleFavoriteForPath(const std::string& path);
   void syncThemeControls();
+  void syncThemeAwareControl();
   void syncFillModeControl();
+  void scheduleExternalRefresh();
+  bool hasExternalStateChanged() const;
+  void recordSyncedState();
+  void syncFromExternalState();
   void rebuildPalettePicker(const WallpaperFavorite* theme);
   void openPalettePicker();
   std::optional<PaletteSource> paletteSourceForSegment(std::size_t index) const;
@@ -119,6 +131,7 @@ private:
   std::filesystem::path activeDirectoryForSelection() const;
   std::filesystem::path rootDirectoryForSelection() const;
   std::string currentWallpaperPathForSelection() const;
+  std::pair<std::string, std::string> themeVariantPathsForSelection() const;
   std::vector<std::string> allMonitorConnectors() const;
   std::optional<Color> selectedFillColor() const;
   static std::string displayNameForWallpaperPath(std::string_view path);
@@ -133,11 +146,15 @@ private:
   Flex* m_rootLayout = nullptr;
   Flex* m_toolbar = nullptr;
   Flex* m_themeRow = nullptr;
+  Flex* m_variantRow = nullptr;
   Label* m_title = nullptr;
   Button* m_backButton = nullptr;
   Segmented* m_themeModeSegmented = nullptr;
   Segmented* m_paletteSourceSegmented = nullptr;
   Button* m_paletteButton = nullptr;
+  Label* m_themeAwareLabel = nullptr;
+  Toggle* m_themeAwareToggle = nullptr;
+  Segmented* m_variantTargetSegmented = nullptr;
   Select* m_monitorSelect = nullptr;
   Input* m_filterInput = nullptr;
   Button* m_favoriteCurrentButton = nullptr;
@@ -172,11 +189,25 @@ private:
   bool m_showNames = true;
   bool m_scanPending = false;
   SortMode m_sortMode = SortMode::NameAsc;
+  VariantTarget m_variantTarget = VariantTarget::Active;
   std::uint64_t m_randomSeed = 0;
   std::size_t m_pinnedFavoriteCount = 0;
   bool m_syncingThemeControls = false;
   bool m_syncingGridSelectionVisual = false;
   bool m_gridKeyboardActive = false;
+  bool m_externalRefreshPending = false;
+  std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
+  std::string m_lastSyncedCurrentPath;
+  std::string m_lastSyncedResolvedMode;
+  bool m_lastSyncedShellLightMode = false;
+  bool m_lastSyncedThemeAware = false;
+  std::string m_lastSyncedLightVariantPath;
+  std::string m_lastSyncedDarkVariantPath;
+  WallpaperFillMode m_lastSyncedFillMode = WallpaperFillMode::Crop;
+  bool m_lastSyncedShowNames = true;
+  std::filesystem::path m_lastSyncedRootDir;
+  ThemeConfig m_lastSyncedThemeConfig{};
+  std::vector<WallpaperFavorite> m_lastSyncedFavorites;
   // Options of the palette picker for the active palette source.
   std::vector<SearchPickerOption> m_paletteOptions;
   std::size_t m_paletteIndex = 0;

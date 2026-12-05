@@ -223,6 +223,38 @@ namespace {
     std::filesystem::remove_all(root);
   }
 
+  void checkBuildHyprlandCursorBatchCommand() {
+    TEST_CHECK(
+        buildHyprlandCursorBatchCommand("Bibata-Modern-Ice", 24, true)
+        == "keyword env XCURSOR_THEME,Bibata-Modern-Ice ; keyword env XCURSOR_SIZE,24 ; "
+           "keyword env HYPRCURSOR_SIZE,24 ; keyword env HYPRCURSOR_THEME,Bibata-Modern-Ice ; "
+           "setcursor Bibata-Modern-Ice 24"
+    );
+
+    TEST_CHECK(
+        buildHyprlandCursorBatchCommand("Adwaita", 32, false)
+        == "keyword env XCURSOR_THEME,Adwaita ; keyword env XCURSOR_SIZE,32 ; "
+           "keyword env HYPRCURSOR_SIZE,32 ; keyword env HYPRCURSOR_THEME, ; "
+           "setcursor Adwaita 32"
+    );
+
+    // Clamps out-of-range sizes to [12, 96]
+    TEST_CHECK(buildHyprlandCursorBatchCommand("Adwaita", 4, false).contains("setcursor Adwaita 12"));
+    TEST_CHECK(buildHyprlandCursorBatchCommand("Adwaita", 200, true).contains("setcursor Adwaita 96"));
+
+    // Rejects invalid cursor theme IDs
+    for (const std::string bad : {
+             std::string(""),
+             std::string("bad;theme"),
+             std::string("bad,theme"),
+             std::string("bad theme"),
+             std::string("bad\ntheme"),
+             std::string("bad\"theme"),
+         }) {
+      TEST_CHECK(buildHyprlandCursorBatchCommand(bad, 24, true).empty());
+    }
+  }
+
 } // namespace
 
 int main() {
@@ -230,5 +262,6 @@ int main() {
   checkResolveEffectiveCursorTheme();
   checkWriteCursorThemeFilesPreservesIniAndClampsSize();
   checkCursorThemeIdValidationAndNonThrowingScan();
+  checkBuildHyprlandCursorBatchCommand();
   return 0;
 }

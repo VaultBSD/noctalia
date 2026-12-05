@@ -538,7 +538,7 @@ void Application::syncStorageKeyProvider() {
 
 void Application::syncCursorTheme() {
   const CursorConfig& cursor = m_configService.config().cursor;
-  const bool isLight = m_themeService.isLightMode();
+  const bool isLight = m_themeService.resolvedMode() == "light";
   const std::string effectiveTheme = resolveEffectiveCursorTheme(cursor, isLight);
   if (!isValidCursorThemeId(effectiveTheme)) {
     if (effectiveTheme.empty()) {
@@ -825,7 +825,7 @@ void Application::initStyleThemeAndWayland() {
     const std::string configuredMode(enumToKey(kThemeModes, m_themeService.configuredMode()));
     m_scriptApi.setDarkMode(!m_themeService.isLightMode());
     syncScriptApiWallpaperDirectory();
-    m_wallpaper.applyThemeVariantWallpaper(m_themeService.isLightMode());
+    m_wallpaper.applyThemeVariantWallpaper(resolvedMode == "light");
     if (myEpoch != resolvedEpoch) {
       return;
     }
@@ -835,6 +835,7 @@ void Application::initStyleThemeAndWayland() {
     const bool colorsChanged = !lastGeneratedPalette.has_value() || *lastGeneratedPalette != generated;
     lastGeneratedPalette = generated;
     m_settingsWindow.setResolvedPalette(generated, mode);
+    m_panelManager.refreshPanel("wallpaper");
     m_templateApplyService.apply(generated, mode, /*force=*/false, /*paletteChanged=*/colorsChanged);
     if (previousMode.has_value() && *previousMode != resolvedMode) {
       m_hookManager.fire(
@@ -1161,6 +1162,7 @@ void Application::initAuxServicesAndHooks() {
     if (m_panelManager.isOpenPanel("control-center")) {
       m_panelManager.refresh();
     }
+    m_panelManager.refreshPanel("wallpaper");
     scheduleGreeterAutoSync();
     const auto fireWallpaperChangedHook = [this](const std::string& path, const std::string& connector) {
       m_hookManager.fire(

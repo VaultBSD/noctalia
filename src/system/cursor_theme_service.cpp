@@ -386,6 +386,33 @@ bool isValidCursorThemeId(std::string_view themeId) {
   return true;
 }
 
+std::string buildHyprlandCursorBatchCommand(std::string_view themeId, int size, bool hasHyprcursor) {
+  if (!isValidCursorThemeId(themeId)) {
+    return {};
+  }
+  const int clampedSize = std::clamp(size, kMinCursorSize, kMaxCursorSize);
+  const std::string sizeStr = std::to_string(clampedSize);
+  const std::string theme(themeId);
+
+  std::string cmd;
+  cmd.reserve(160 + theme.size() * 3);
+  cmd += "keyword env XCURSOR_THEME,";
+  cmd += theme;
+  cmd += " ; keyword env XCURSOR_SIZE,";
+  cmd += sizeStr;
+  cmd += " ; keyword env HYPRCURSOR_SIZE,";
+  cmd += sizeStr;
+  cmd += " ; keyword env HYPRCURSOR_THEME,";
+  if (hasHyprcursor) {
+    cmd += theme;
+  }
+  cmd += " ; setcursor ";
+  cmd += theme;
+  cmd += ' ';
+  cmd += sizeStr;
+  return cmd;
+}
+
 bool writeCursorThemeFiles(const std::string& themeId, int size, const CursorApplyPaths& paths) {
   if (!isValidCursorThemeId(themeId)) {
     if (!themeId.empty()) {
@@ -453,14 +480,8 @@ bool applyCursorTheme(const CursorConfig& cfg, bool isLightMode, const std::vect
         break;
       }
     }
-    (void)process::runAsync({"hyprctl", "setcursor", themeId, sizeStr});
-    (void)process::runAsync({"hyprctl", "keyword", "env", "XCURSOR_THEME," + themeId});
-    (void)process::runAsync({"hyprctl", "keyword", "env", "XCURSOR_SIZE," + sizeStr});
-    (void)process::runAsync({"hyprctl", "keyword", "env", "HYPRCURSOR_SIZE," + sizeStr});
-    if (hasHyprcursor) {
-      (void)process::runAsync({"hyprctl", "keyword", "env", "HYPRCURSOR_THEME," + themeId});
-    } else {
-      (void)process::runAsync({"hyprctl", "keyword", "env", "HYPRCURSOR_THEME,"});
+    if (const std::string batchCmd = buildHyprlandCursorBatchCommand(themeId, size, hasHyprcursor); !batchCmd.empty()) {
+      (void)process::runAsync({"hyprctl", "--batch", batchCmd});
     }
   }
 

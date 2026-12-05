@@ -229,7 +229,7 @@ namespace settings::registry {
               .emptyText = tr("ui.controls.search-picker.empty"),
               .preferredHeight = 260.0F,
               .onSelect = {},
-              .keepOpenOnSelect = true,
+              .keepOpenOnSelect = false,
           };
         }
         return TextSetting{
@@ -238,7 +238,6 @@ namespace settings::registry {
             .browseFileExtensions = {},
         };
       };
-      const SettingVisibility cursorThemeAwareOn = [](const Config& c) { return c.cursor.themeAware; };
 
       entries.push_back(makeEntry(
           SettingsSection::Appearance, "cursor", tr("settings.schema.appearance.cursor-theme.label"),
@@ -262,24 +261,16 @@ namespace settings::registry {
           tr("settings.schema.appearance.cursor-theme-aware.description"), {"cursor", "theme_aware"},
           ToggleSetting{cfg.cursor.themeAware}, "cursor pointer light dark automatic day night theme"
       ));
-      {
-        auto e = makeEntry(
-            SettingsSection::Appearance, "cursor", tr("settings.schema.appearance.cursor-light-theme.label"),
-            tr("settings.schema.appearance.cursor-light-theme.description"), {"cursor", "light_theme"},
-            makeCursorThemeControl(cfg.cursor.lightTheme), "cursor pointer light day theme"
-        );
-        e.visibleWhen = cursorThemeAwareOn;
-        entries.push_back(std::move(e));
-      }
-      {
-        auto e = makeEntry(
-            SettingsSection::Appearance, "cursor", tr("settings.schema.appearance.cursor-dark-theme.label"),
-            tr("settings.schema.appearance.cursor-dark-theme.description"), {"cursor", "dark_theme"},
-            makeCursorThemeControl(cfg.cursor.darkTheme), "cursor pointer dark night theme"
-        );
-        e.visibleWhen = cursorThemeAwareOn;
-        entries.push_back(std::move(e));
-      }
+      entries.push_back(makeEntry(
+          SettingsSection::Appearance, "cursor", tr("settings.schema.appearance.cursor-light-theme.label"),
+          tr("settings.schema.appearance.cursor-light-theme.description"), {"cursor", "light_theme"},
+          makeCursorThemeControl(cfg.cursor.lightTheme), "cursor pointer light day theme"
+      ));
+      entries.push_back(makeEntry(
+          SettingsSection::Appearance, "cursor", tr("settings.schema.appearance.cursor-dark-theme.label"),
+          tr("settings.schema.appearance.cursor-dark-theme.description"), {"cursor", "dark_theme"},
+          makeCursorThemeControl(cfg.cursor.darkTheme), "cursor pointer dark night theme"
+      ));
     }
     entries.push_back(makeEntry(
         SettingsSection::Appearance, "accessibility", tr("settings.schema.appearance.ui-scale.label"),
@@ -362,45 +353,36 @@ namespace settings::registry {
         colorSpecPicker(cfg.wallpaper.fillColor, true), "background solid color"
     ));
     {
-      const SettingVisibility themeAwareOn = [](const Config& c) { return c.wallpaper.themeAware; };
       const std::vector<std::string> imageExts = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".avif", ".jxl"};
       entries.push_back(makeEntry(
           SettingsSection::Wallpaper, "general", tr("settings.schema.wallpaper.theme-aware.label"),
           tr("settings.schema.wallpaper.theme-aware.description"), {"wallpaper", "theme_aware"},
           ToggleSetting{cfg.wallpaper.themeAware}, "light dark day night automatic variant"
       ));
-      {
-        auto e = makeEntry(
-            SettingsSection::Wallpaper, "general", tr("settings.schema.wallpaper.wallpaper-light.label"),
-            tr("settings.schema.wallpaper.wallpaper-light.description"), {"wallpaper", "wallpaper_light"},
-            TextSetting{
-                .value = cfg.wallpaper.wallpaperLight,
-                .placeholder = tr("settings.schema.wallpaper.wallpaper-light.placeholder"),
-                .browseMode = TextSettingBrowseMode::OpenFile,
-                .browseFileExtensions = imageExts,
-                .browseFallbackDirectory = wallpaper::resolveGlobalWallpaperDirectory(cfg.wallpaper, ThemeMode::Light),
-            },
-            "light day wallpaper image"
-        );
-        e.visibleWhen = themeAwareOn;
-        entries.push_back(std::move(e));
-      }
-      {
-        auto e = makeEntry(
-            SettingsSection::Wallpaper, "general", tr("settings.schema.wallpaper.wallpaper-dark.label"),
-            tr("settings.schema.wallpaper.wallpaper-dark.description"), {"wallpaper", "wallpaper_dark"},
-            TextSetting{
-                .value = cfg.wallpaper.wallpaperDark,
-                .placeholder = tr("settings.schema.wallpaper.wallpaper-dark.placeholder"),
-                .browseMode = TextSettingBrowseMode::OpenFile,
-                .browseFileExtensions = imageExts,
-                .browseFallbackDirectory = wallpaper::resolveGlobalWallpaperDirectory(cfg.wallpaper, ThemeMode::Dark),
-            },
-            "dark night wallpaper image"
-        );
-        e.visibleWhen = themeAwareOn;
-        entries.push_back(std::move(e));
-      }
+      entries.push_back(makeEntry(
+          SettingsSection::Wallpaper, "general", tr("settings.schema.wallpaper.wallpaper-light.label"),
+          tr("settings.schema.wallpaper.wallpaper-light.description"), {"wallpaper", "wallpaper_light"},
+          TextSetting{
+              .value = cfg.wallpaper.wallpaperLight,
+              .placeholder = tr("settings.schema.wallpaper.wallpaper-light.placeholder"),
+              .browseMode = TextSettingBrowseMode::OpenFile,
+              .browseFileExtensions = imageExts,
+              .browseFallbackDirectory = wallpaper::resolveGlobalWallpaperDirectory(cfg.wallpaper, ThemeMode::Light),
+          },
+          "light day wallpaper image"
+      ));
+      entries.push_back(makeEntry(
+          SettingsSection::Wallpaper, "general", tr("settings.schema.wallpaper.wallpaper-dark.label"),
+          tr("settings.schema.wallpaper.wallpaper-dark.description"), {"wallpaper", "wallpaper_dark"},
+          TextSetting{
+              .value = cfg.wallpaper.wallpaperDark,
+              .placeholder = tr("settings.schema.wallpaper.wallpaper-dark.placeholder"),
+              .browseMode = TextSettingBrowseMode::OpenFile,
+              .browseFileExtensions = imageExts,
+              .browseFallbackDirectory = wallpaper::resolveGlobalWallpaperDirectory(cfg.wallpaper, ThemeMode::Dark),
+          },
+          "dark night wallpaper image"
+      ));
     }
     entries.push_back(makeEntry(
         SettingsSection::Wallpaper, "directories", tr("settings.schema.wallpaper.directory.label"),
@@ -460,7 +442,6 @@ namespace settings::registry {
         }
       }
       auto perMonOn = SettingVisibility{[](const Config& c) { return c.wallpaper.perMonitorDirectories; }};
-      auto themeAwareOn = SettingVisibility{[](const Config& c) { return c.wallpaper.themeAware; }};
       const std::vector<std::string> imageExts = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".avif", ".jxl"};
       {
         auto e = makeEntry(
@@ -472,38 +453,30 @@ namespace settings::registry {
         );
         entries.push_back(std::move(e));
       }
-      {
-        auto e = makeEntry(
-            section, "monitors", connector, tr("settings.schema.wallpaper.monitor-wallpaper-light.label"),
-            monitorPath("wallpaper_light"),
-            TextSetting{
-                .value = ovr != nullptr && ovr->wallpaperLight.has_value() ? *ovr->wallpaperLight : "",
-                .placeholder = tr("settings.schema.wallpaper.monitor-wallpaper-light.placeholder"),
-                .browseMode = TextSettingBrowseMode::OpenFile,
-                .browseFileExtensions = imageExts,
-                .browseFallbackDirectory = wallpaper::resolveGlobalWallpaperDirectory(cfg.wallpaper, ThemeMode::Light),
-            },
-            "monitor light day wallpaper image"
-        );
-        e.visibleWhen = themeAwareOn;
-        entries.push_back(std::move(e));
-      }
-      {
-        auto e = makeEntry(
-            section, "monitors", connector, tr("settings.schema.wallpaper.monitor-wallpaper-dark.label"),
-            monitorPath("wallpaper_dark"),
-            TextSetting{
-                .value = ovr != nullptr && ovr->wallpaperDark.has_value() ? *ovr->wallpaperDark : "",
-                .placeholder = tr("settings.schema.wallpaper.monitor-wallpaper-dark.placeholder"),
-                .browseMode = TextSettingBrowseMode::OpenFile,
-                .browseFileExtensions = imageExts,
-                .browseFallbackDirectory = wallpaper::resolveGlobalWallpaperDirectory(cfg.wallpaper, ThemeMode::Dark),
-            },
-            "monitor dark night wallpaper image"
-        );
-        e.visibleWhen = themeAwareOn;
-        entries.push_back(std::move(e));
-      }
+      entries.push_back(makeEntry(
+          section, "monitors", connector, tr("settings.schema.wallpaper.monitor-wallpaper-light.label"),
+          monitorPath("wallpaper_light"),
+          TextSetting{
+              .value = ovr != nullptr && ovr->wallpaperLight.has_value() ? *ovr->wallpaperLight : "",
+              .placeholder = tr("settings.schema.wallpaper.monitor-wallpaper-light.placeholder"),
+              .browseMode = TextSettingBrowseMode::OpenFile,
+              .browseFileExtensions = imageExts,
+              .browseFallbackDirectory = wallpaper::resolveGlobalWallpaperDirectory(cfg.wallpaper, ThemeMode::Light),
+          },
+          "monitor light day wallpaper image"
+      ));
+      entries.push_back(makeEntry(
+          section, "monitors", connector, tr("settings.schema.wallpaper.monitor-wallpaper-dark.label"),
+          monitorPath("wallpaper_dark"),
+          TextSetting{
+              .value = ovr != nullptr && ovr->wallpaperDark.has_value() ? *ovr->wallpaperDark : "",
+              .placeholder = tr("settings.schema.wallpaper.monitor-wallpaper-dark.placeholder"),
+              .browseMode = TextSettingBrowseMode::OpenFile,
+              .browseFileExtensions = imageExts,
+              .browseFallbackDirectory = wallpaper::resolveGlobalWallpaperDirectory(cfg.wallpaper, ThemeMode::Dark),
+          },
+          "monitor dark night wallpaper image"
+      ));
       {
         auto e = makeEntry(
             section, "monitors", connector, tr("settings.schema.wallpaper.monitor-directory.label"),

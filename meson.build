@@ -1372,6 +1372,7 @@ if build_tests
     'secret_store',
     'security_primitives',
     'settings_search',
+    'settings_theme_variant',
     'smart_auto_hide',
     'state_store',
     'surface_blur_region',

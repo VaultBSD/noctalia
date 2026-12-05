@@ -54,6 +54,7 @@ public:
   void setCurrent(bool current);
   void setHoveredVisual(bool hovered);
   void setFavoriteState(bool favorited, std::optional<ThemeMode> themeModeBadge);
+  void setThemeVariantBadges(bool isLightVariant, bool isDarkVariant);
   void setStarHovered(bool hovered);
   void setOnStarClick(std::function<void(const WallpaperEntry&)> callback);
 
@@ -89,6 +90,8 @@ private:
   Image* m_thumb = nullptr;
   Glyph* m_starGlyph = nullptr;
   Button* m_modeBadge = nullptr;
+  Button* m_lightBadge = nullptr;
+  Button* m_darkBadge = nullptr;
   Glyph* m_folderGlyph = nullptr;
   Glyph* m_loadingGlyph = nullptr;
   Label* m_label = nullptr;
@@ -102,6 +105,8 @@ private:
   bool m_favorited = false;
   bool m_starHoveredVisual = false;
   std::optional<ThemeMode> m_themeModeBadge;
+  bool m_isLightVariant = false;
+  bool m_isDarkVariant = false;
   bool m_missingFile = false;
   bool m_loadingThumbnail = false;
   std::string m_thumbPath;

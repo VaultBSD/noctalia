@@ -5630,8 +5630,19 @@
       "sort-name-asc": "Sort by name (A-Z)",
       "sort-name-desc": "Sort by name (Z-A)",
       "sort-random": "Sort by random (shuffle)",
+      "target-active": "Active",
+      "target-active-tooltip": "Apply selection to the current desktop wallpaper",
+      "target-dark": "Dark",
+      "target-dark-tooltip": "Assign selection to Dark mode wallpaper",
+      "target-light": "Light",
+      "target-light-tooltip": "Assign selection to Light mode wallpaper",
+      "theme-aware": "Auto Light/Dark",
+      "theme-aware-tooltip": "Switch wallpaper automatically when Light or Dark mode changes",
       "title": "Wallpaper",
-      "unfavorite-current": "Remove current wallpaper from favorites"
+      "unfavorite-current": "Remove current wallpaper from favorites",
+      "variant-badge-both": "Light & Dark mode wallpaper",
+      "variant-badge-dark": "Dark mode wallpaper",
+      "variant-badge-light": "Light mode wallpaper"
     }
   },
   "weather": {

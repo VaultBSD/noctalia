@@ -109,6 +109,13 @@ public:
       const std::optional<std::string>& connectorName, const std::string& path,
       std::optional<ThemeMode> syncThemeVariant = std::nullopt
   );
+  // Assigns `path` to Light or Dark variant (for `connectorName` or globally when nullopt),
+  // optionally enabling `wallpaper.theme_aware` in the same commit without disturbing the
+  // currently displayed wallpaper of the other mode.
+  void setThemeVariantWallpaper(
+      const std::optional<std::string>& connectorName, const std::string& path, ThemeMode variant,
+      bool enableThemeAware = true
+  );
   void setWallpaperChangeCallback(ChangeCallback callback);
 
   const std::vector<WallpaperFavorite>& wallpaperFavorites() const noexcept;
@@ -256,6 +263,9 @@ private:
   void extractWallpaperFromOverrides();
   void extractWallpaperFromTable(const toml::table& table);
   void syncWallpaperFavoritesToOverridesTable();
+  bool setThemeVariantWallpaperOverride(
+      const std::optional<std::string>& connectorName, const std::string& path, ThemeMode variant
+  );
   bool updateThemeVariantWallpaperOverride(
       const std::optional<std::string>& connectorName, const std::string& path, ThemeMode variant
   );

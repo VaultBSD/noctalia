@@ -364,6 +364,12 @@ namespace settings {
   std::string_view sectionGlyph(SettingsSection section);
   std::optional<SettingsSection> settingsSectionFromId(std::string_view id);
 
+  // If `path` is a Light/Dark cursor or wallpaper variant setting and `value` is a non-empty
+  // string, returns the companion `{"cursor"|"wallpaper", "theme_aware"}` path so committing
+  // the variant enables theme-aware switching automatically.
+  std::optional<std::vector<std::string>>
+  companionThemeAwarePathForVariantOverride(const std::vector<std::string>& path, const ConfigOverrideValue& value);
+
   // Returns a permutation of [0, count) that coalesces items sharing a group key so a group renders
   // exactly once, regardless of the order items were declared in. The first-appearance order of group
   // keys and the original order of items within a group are preserved. `keyFn(i)` yields item i's key.
