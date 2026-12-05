@@ -3,6 +3,7 @@
 #include "config/config_service.h"
 #include "i18n/i18n.h"
 #include "launcher/fuzzy_match.h"
+#include "shell/wallpaper/wallpaper.h"
 #include "shell/wallpaper/wallpaper_paths.h"
 #include "system/directory_scanner.h"
 #include "theme/theme_service.h"
@@ -74,13 +75,8 @@ std::vector<LauncherResult> WallpaperProvider::query(std::string_view text) cons
   }
 
   const std::string query = StringUtils::toLower(StringUtils::trim(text));
-  const ThemeMode configured = shellThemeMode(m_config->config().theme);
-  const bool isLight = m_themeService != nullptr ? m_themeService->isLightMode() : configured == ThemeMode::Light;
-  auto candidates = collectWallpapers(
-      wallpaper::resolveGlobalWallpaperDirectory(
-          m_config->config().wallpaper, wallpaper::effectiveThemeMode(configured, isLight)
-      )
-  );
+  const ThemeMode mode = Wallpaper::resolveVariantThemeMode(m_themeService, m_config);
+  auto candidates = collectWallpapers(wallpaper::resolveGlobalWallpaperDirectory(m_config->config().wallpaper, mode));
   if (candidates.empty()) {
     return {};
   }

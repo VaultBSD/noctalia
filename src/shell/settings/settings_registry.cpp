@@ -239,4 +239,26 @@ namespace settings {
     return entries;
   }
 
+  std::optional<std::vector<std::string>>
+  companionThemeAwarePathForVariantOverride(const std::vector<std::string>& path, const ConfigOverrideValue& value) {
+    const auto* str = std::get_if<std::string>(&value);
+    if (str == nullptr || StringUtils::trim(*str).empty()) {
+      return std::nullopt;
+    }
+    if (path.size() == 2 && path[0] == "cursor" && (path[1] == "light_theme" || path[1] == "dark_theme")) {
+      return std::vector<std::string>{"cursor", "theme_aware"};
+    }
+    if (path.size() == 2 && path[0] == "wallpaper" && (path[1] == "wallpaper_light" || path[1] == "wallpaper_dark")) {
+      return std::vector<std::string>{"wallpaper", "theme_aware"};
+    }
+    if (path.size() == 4
+        && path[0] == "wallpaper"
+        && path[1] == "monitor"
+        && !path[2].empty()
+        && (path[3] == "wallpaper_light" || path[3] == "wallpaper_dark")) {
+      return std::vector<std::string>{"wallpaper", "theme_aware"};
+    }
+    return std::nullopt;
+  }
+
 } // namespace settings

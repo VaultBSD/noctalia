@@ -108,6 +108,30 @@ void SettingsWindow::showTransientStatus(std::string message, bool isError) {
   requestSceneRebuild();
 }
 
+void SettingsWindow::commitSettingOverridesNow(
+    std::vector<std::pair<std::vector<std::string>, ConfigOverrideValue>> overrides
+) {
+  if (m_config == nullptr) {
+    return;
+  }
+  if (overrides.empty()) {
+    markSettingsWriteSuccess(!m_statusMessage.empty());
+    return;
+  }
+  bool changed = false;
+  const bool needsSceneRebuild = std::ranges::any_of(overrides, [](const auto& overrideEntry) {
+    return settingPathNeedsSceneRebuild(overrideEntry.first);
+  });
+  const auto patchOverrides = overrides;
+  const auto previousResetPaths = currentPageResetPaths();
+  if (m_config->setOverrides(overrides, &changed)) {
+    const bool registryPatched = changed && !needsSceneRebuild && tryPatchSettingsRegistryOverrides(patchOverrides);
+    finishSettingsWrite(changed, needsSceneRebuild, previousResetPaths != currentPageResetPaths(), registryPatched);
+    return;
+  }
+  markSettingsWriteError(settingsMutationError(*m_config, i18n::tr("settings.errors.batch-write")));
+}
+
 void SettingsWindow::setSettingOverride(std::vector<std::string> path, ConfigOverrideValue value) {
   if (path.size() == 2 && path[0] == "shell" && path[1] == "font_family") {
     text::invalidateFontWeightCatalogCache();
@@ -131,6 +155,18 @@ void SettingsWindow::setSettingOverride(std::vector<std::string> path, ConfigOve
       markSettingsWriteError(i18n::tr(shell::avatarApplyErrorTranslationKey(result.error)));
       return;
     }
+    if (auto companion = settings::companionThemeAwarePathForVariantOverride(path, value); companion.has_value()) {
+      const bool needsThemeAware = (*companion)[0] == "cursor" ? !m_config->config().cursor.themeAware
+                                                               : !m_config->config().wallpaper.themeAware;
+      if (needsThemeAware) {
+        std::vector<std::pair<std::vector<std::string>, ConfigOverrideValue>> overrides;
+        overrides.reserve(2);
+        overrides.emplace_back(std::move(path), std::move(value));
+        overrides.emplace_back(std::move(*companion), true);
+        commitSettingOverridesNow(std::move(overrides));
+        return;
+      }
+    }
     bool changed = false;
     const bool needsSceneRebuild = settingPathNeedsSceneRebuild(path);
     const ConfigOverrideValue patchValue = value;
@@ -149,25 +185,7 @@ void SettingsWindow::setSettingOverrides(
     std::vector<std::pair<std::vector<std::string>, ConfigOverrideValue>> overrides
 ) {
   DeferredCall::callLater([this, overrides = std::move(overrides)] mutable {
-    if (m_config == nullptr) {
-      return;
-    }
-    if (overrides.empty()) {
-      markSettingsWriteSuccess(!m_statusMessage.empty());
-      return;
-    }
-    bool changed = false;
-    const bool needsSceneRebuild = std::ranges::any_of(overrides, [](const auto& overrideEntry) {
-      return settingPathNeedsSceneRebuild(overrideEntry.first);
-    });
-    const auto patchOverrides = overrides;
-    const auto previousResetPaths = currentPageResetPaths();
-    if (m_config->setOverrides(overrides, &changed)) {
-      const bool registryPatched = changed && !needsSceneRebuild && tryPatchSettingsRegistryOverrides(patchOverrides);
-      finishSettingsWrite(changed, needsSceneRebuild, previousResetPaths != currentPageResetPaths(), registryPatched);
-      return;
-    }
-    markSettingsWriteError(settingsMutationError(*m_config, i18n::tr("settings.errors.batch-write")));
+    commitSettingOverridesNow(std::move(overrides));
   });
 }
 

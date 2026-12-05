@@ -1,6 +1,7 @@
 #include "shell/wallpaper/panel/wallpaper_panel.h"
 
 #include "config/config_service.h"
+#include "core/deferred_call.h"
 #include "core/input/keybind_matcher.h"
 #include "core/log.h"
 #include "core/random.h"
@@ -16,6 +17,7 @@
 #include "shell/panel/panel_manager.h"
 #include "shell/tooltip/tooltip_manager.h"
 #include "shell/wallpaper/panel/wallpaper_tile.h"
+#include "shell/wallpaper/wallpaper.h"
 #include "shell/wallpaper/wallpaper_paths.h"
 #include "shell/wayland/layer_shell.h"
 #include "theme/builtin_palettes.h"
@@ -256,6 +258,10 @@ public:
   void setRenderer(Renderer* renderer) { m_renderer = renderer; }
   void setConfig(ConfigService* config) { m_config = config; }
   void setCurrentWallpaperPath(std::string path) { m_currentWallpaperPath = std::move(path); }
+  void setThemeVariantPaths(std::string_view lightPath, std::string_view darkPath) {
+    m_lightVariantPath = FileUtils::normalizeWallpaperPath(lightPath);
+    m_darkVariantPath = FileUtils::normalizeWallpaperPath(darkPath);
+  }
   void setThumbnailService(ThumbnailService* service) {
     m_thumbnails = service;
     for (WallpaperTile* tile : m_pool) {
@@ -313,8 +319,11 @@ public:
         wt->setFavoriteState(
             m_config->isWallpaperFavorite(path), favoriteThemeBadge(m_config->wallpaperFavorite(path))
         );
+        const auto [isLight, isDark] = variantFlagsForEntry(entry);
+        wt->setThemeVariantBadges(isLight, isDark);
       } else {
         wt->setFavoriteState(false, std::nullopt);
+        wt->setThemeVariantBadges(false, false);
       }
     }
     wt->setSelected(selected);
@@ -371,10 +380,26 @@ public:
     );
   }
 
-  std::optional<TooltipAnchorInsets> itemTooltipAnchorInsets(
-      std::size_t index, float cellWidth, float cellHeight, bool /*overlayHovered*/
-  ) const override {
+  std::string itemTooltip(std::size_t index) const override {
     if (m_entries == nullptr || index >= m_entries->size() || (*m_entries)[index].isDir) {
+      return {};
+    }
+    const auto [isLight, isDark] = variantFlagsForEntry((*m_entries)[index]);
+    if (isLight && isDark) {
+      return i18n::tr("wallpaper.panel.variant-badge-both");
+    }
+    if (isLight) {
+      return i18n::tr("wallpaper.panel.variant-badge-light");
+    }
+    if (isDark) {
+      return i18n::tr("wallpaper.panel.variant-badge-dark");
+    }
+    return {};
+  }
+
+  std::optional<TooltipAnchorInsets>
+  itemTooltipAnchorInsets(std::size_t index, float cellWidth, float cellHeight, bool overlayHovered) const override {
+    if (!overlayHovered || m_entries == nullptr || index >= m_entries->size() || (*m_entries)[index].isDir) {
       return std::nullopt;
     }
     return WallpaperTile::starTooltipAnchorInsets(cellWidth, cellHeight, m_scale);
@@ -388,9 +413,25 @@ public:
   }
 
 private:
+  std::pair<bool, bool> variantFlagsForEntry(const WallpaperEntry& entry) const {
+    if (entry.isDir) {
+      return {false, false};
+    }
+    const std::string normalized = FileUtils::normalizeWallpaperPath(entry.absPath.string());
+    if (normalized.empty()) {
+      return {false, false};
+    }
+    return {
+        !m_lightVariantPath.empty() && normalized == m_lightVariantPath,
+        !m_darkVariantPath.empty() && normalized == m_darkVariantPath,
+    };
+  }
+
   float m_scale;
   const std::vector<WallpaperEntry>* m_entries = nullptr;
   std::string m_currentWallpaperPath;
+  std::string m_lightVariantPath;
+  std::string m_darkVariantPath;
   Renderer* m_renderer = nullptr;
   ThumbnailService* m_thumbnails = nullptr;
   ConfigService* m_config = nullptr;
@@ -412,6 +453,14 @@ WallpaperPanel::WallpaperPanel(
     if (const std::optional<std::string> sort = m_config->stateString("wallpaper_panel", "sort")) {
       m_sortMode = sortModeFromState(*sort);
     }
+    m_config->addReloadCallback(
+        [alive = std::weak_ptr<bool>(m_alive), this] {
+          if (!alive.expired()) {
+            scheduleExternalRefresh();
+          }
+        },
+        "wallpaper-panel"
+    );
   }
   if (m_scanner != nullptr) {
     m_scanner->setOnComplete([this] { onScanComplete(); });
@@ -419,6 +468,7 @@ WallpaperPanel::WallpaperPanel(
 }
 
 WallpaperPanel::~WallpaperPanel() {
+  m_alive.reset();
   if (m_scanner != nullptr) {
     m_scanner->setOnComplete(nullptr);
   }
@@ -548,6 +598,7 @@ void WallpaperPanel::create() {
                 rebindGrid();
                 syncBackButton();
                 syncBrowseChrome();
+                recordSyncedState();
                 m_dirty = true;
                 PanelManager::instance().refresh();
               },
@@ -755,6 +806,7 @@ void WallpaperPanel::create() {
                kLog.warn("failed to set wallpaper fill mode {}", key);
              }
              syncFillModeControl();
+             recordSyncedState();
            }}
       )
   );
@@ -786,6 +838,84 @@ void WallpaperPanel::create() {
 
   themeRow->addChild(std::move(displayGroup));
   root->addChild(std::move(themeRow));
+
+  auto variantRow = ui::row({
+      .out = &m_variantRow,
+      .align = FlexAlign::Center,
+      .justify = FlexJustify::SpaceBetween,
+      .wrap = true,
+      .gap = kThemeRowGap * scale,
+      .fillWidth = true,
+  });
+
+  auto themeAwareGroup = ui::row({.align = FlexAlign::Center, .gap = Style::spaceSm * scale});
+  themeAwareGroup->addChild(
+      ui::label({
+          .out = &m_themeAwareLabel,
+          .text = i18n::tr("wallpaper.panel.theme-aware"),
+          .fontSize = Style::fontSizeBody * scale,
+          .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+      })
+  );
+  themeAwareGroup->addChild(
+      ui::toggle({
+          .out = &m_themeAwareToggle,
+          .checked = m_config != nullptr && m_config->config().wallpaper.themeAware,
+          .scale = scale,
+          .onChange = [this](bool checked) {
+            if (m_syncingThemeControls || m_config == nullptr) {
+              return;
+            }
+            if (!m_config->setOverride({"wallpaper", "theme_aware"}, checked)) {
+              kLog.warn("failed to set wallpaper theme_aware={}", checked);
+            }
+            syncBrowseChrome();
+            rebindGrid();
+            recordSyncedState();
+            m_dirty = true;
+            PanelManager::instance().refresh();
+          },
+      })
+  );
+  variantRow->addChild(std::move(themeAwareGroup));
+
+  variantRow->addChild(
+      ui::segmented({
+          .out = &m_variantTargetSegmented,
+          .options =
+              std::vector<ui::SegmentedOption>{
+                  {.label = i18n::tr("wallpaper.panel.target-active"),
+                   .tooltip = i18n::tr("wallpaper.panel.target-active-tooltip")},
+                  {.label = i18n::tr("wallpaper.panel.target-light"),
+                   .glyph = "sun",
+                   .tooltip = i18n::tr("wallpaper.panel.target-light-tooltip")},
+                  {.label = i18n::tr("wallpaper.panel.target-dark"),
+                   .glyph = "moon",
+                   .tooltip = i18n::tr("wallpaper.panel.target-dark-tooltip")},
+              },
+          .selectedIndex = static_cast<std::size_t>(0),
+          .scale = scale,
+          .compact = true,
+          .surfaceOpacity = panelCardOpacity(),
+          .onChange = [this](std::size_t index) {
+            if (m_syncingThemeControls) {
+              return;
+            }
+            switch (index) {
+            case 1:
+              m_variantTarget = VariantTarget::Light;
+              break;
+            case 2:
+              m_variantTarget = VariantTarget::Dark;
+              break;
+            default:
+              m_variantTarget = VariantTarget::Active;
+              break;
+            }
+          },
+      })
+  );
+  root->addChild(std::move(variantRow));
 
   // ── Body: virtualized scrolling grid ──────────────────────────────────
   m_adapter = std::make_unique<WallpaperGridAdapter>(scale);
@@ -931,6 +1061,11 @@ void WallpaperPanel::doUpdate(Renderer& renderer) {
     return;
   }
 
+  m_externalRefreshPending = false;
+  if (hasExternalStateChanged()) {
+    syncFromExternalState();
+  }
+
   if (m_thumbnailRefreshPending && m_thumbnails != nullptr) {
     const bool changed = m_thumbnails->uploadPending(renderer.textureManager());
     m_thumbnailRefreshPending = false;
@@ -954,6 +1089,9 @@ void WallpaperPanel::onPanelCardOpacityChanged(float opacity) {
   if (m_themeModeSegmented != nullptr) {
     m_themeModeSegmented->setSurfaceOpacity(opacity);
   }
+  if (m_variantTargetSegmented != nullptr) {
+    m_variantTargetSegmented->setSurfaceOpacity(opacity);
+  }
   if (m_paletteSourceSegmented != nullptr) {
     m_paletteSourceSegmented->setSurfaceOpacity(opacity);
   }
@@ -966,6 +1104,13 @@ void WallpaperPanel::onOpen(std::string_view /*context*/) {
   m_filterQuery.clear();
   m_pendingFilterQuery.clear();
   m_filterDebounceTimer.stop();
+  m_externalRefreshPending = false;
+  m_variantTarget = VariantTarget::Active;
+  if (m_variantTargetSegmented != nullptr) {
+    m_syncingThemeControls = true;
+    m_variantTargetSegmented->setSelectedIndex(0);
+    m_syncingThemeControls = false;
+  }
   if (m_filterInput != nullptr) {
     m_filterInput->setValue("");
   }
@@ -989,7 +1134,17 @@ void WallpaperPanel::onOpen(std::string_view /*context*/) {
   rebindGrid();
   syncBrowseChrome();
   syncBackButton();
+  recordSyncedState();
   m_dirty = true;
+}
+
+void WallpaperPanel::syncThemeAwareControl() {
+  if (m_themeAwareToggle == nullptr || m_config == nullptr) {
+    return;
+  }
+  m_syncingThemeControls = true;
+  m_themeAwareToggle->setCheckedImmediate(m_config->config().wallpaper.themeAware);
+  m_syncingThemeControls = false;
 }
 
 void WallpaperPanel::syncFillModeControl() {
@@ -1023,6 +1178,7 @@ void WallpaperPanel::onClose() {
   m_rootLayout = nullptr;
   m_toolbar = nullptr;
   m_themeRow = nullptr;
+  m_variantRow = nullptr;
   m_title = nullptr;
   m_backButton = nullptr;
   m_monitorSelect = nullptr;
@@ -1038,10 +1194,14 @@ void WallpaperPanel::onClose() {
   m_themeModeSegmented = nullptr;
   m_paletteSourceSegmented = nullptr;
   m_paletteButton = nullptr;
+  m_themeAwareLabel = nullptr;
+  m_themeAwareToggle = nullptr;
+  m_variantTargetSegmented = nullptr;
   m_grid = nullptr;
   m_loadingBox = nullptr;
   m_spinner = nullptr;
   m_scanPending = false;
+  m_externalRefreshPending = false;
 
   clearReleasedRoot();
   m_lastWidth = 0.0F;
@@ -1058,28 +1218,37 @@ bool WallpaperPanel::handleGlobalKey(
 
   auto& dispatcher = PanelManager::instance().inputDispatcher();
   InputArea* focused = dispatcher.focusedArea();
+  const auto focusGrid = [&] {
+    if (m_grid == nullptr || m_grid->focusArea() == nullptr) {
+      return false;
+    }
+    dispatcher.setFocus(m_grid->focusArea());
+    if (!hasVisibleSelection() && !m_visibleEntries.empty()) {
+      selectVisibleIndex(0);
+    }
+    return true;
+  };
 
-  if (m_themeModeSegmented != nullptr && focused == m_themeModeSegmented->focusArea()) {
+  if (m_themeModeSegmented != nullptr
+      && focused == m_themeModeSegmented->focusArea()
+      && KeybindMatcher::matches(KeybindAction::Down, sym, modifiers)
+      && focusGrid()) {
+    return true;
+  }
+
+  if (m_variantTargetSegmented != nullptr && focused == m_variantTargetSegmented->focusArea()) {
     const bool moveIntoGrid = KeybindMatcher::matches(KeybindAction::Down, sym, modifiers)
         || KeybindMatcher::matches(KeybindAction::TabNext, sym, modifiers);
-    if (moveIntoGrid && m_grid != nullptr && m_grid->focusArea() != nullptr) {
-      dispatcher.setFocus(m_grid->focusArea());
-      if (!hasVisibleSelection() && !m_visibleEntries.empty()) {
-        selectVisibleIndex(0);
-      }
+    if (moveIntoGrid && focusGrid()) {
       return true;
     }
   }
 
-  if (m_paletteSourceSegmented != nullptr && focused == m_paletteSourceSegmented->focusArea()) {
-    const bool moveIntoGrid = KeybindMatcher::matches(KeybindAction::Down, sym, modifiers);
-    if (moveIntoGrid && m_grid != nullptr && m_grid->focusArea() != nullptr) {
-      dispatcher.setFocus(m_grid->focusArea());
-      if (!hasVisibleSelection() && !m_visibleEntries.empty()) {
-        selectVisibleIndex(0);
-      }
-      return true;
-    }
+  if (m_paletteSourceSegmented != nullptr
+      && focused == m_paletteSourceSegmented->focusArea()
+      && KeybindMatcher::matches(KeybindAction::Down, sym, modifiers)
+      && focusGrid()) {
+    return true;
   }
 
   if (focused != nullptr && !isDescendantOf(focused, m_grid)) {
@@ -1125,9 +1294,7 @@ std::filesystem::path WallpaperPanel::rootDirectoryForSelection() const {
     return {};
   }
   const auto& wp = m_config->config().wallpaper;
-  const ThemeMode configured = shellThemeMode(m_config->config().theme);
-  const bool isLight = m_themeService != nullptr ? m_themeService->isLightMode() : configured == ThemeMode::Light;
-  const ThemeMode mode = wallpaper::effectiveThemeMode(configured, isLight);
+  const ThemeMode mode = Wallpaper::resolveVariantThemeMode(m_themeService, m_config);
 
   const auto& choice = m_monitorChoices[m_selectedMonitorIndex];
   if (choice.connector.empty() || !wp.perMonitorDirectories) {
@@ -1158,6 +1325,39 @@ std::string WallpaperPanel::currentWallpaperPathForSelection() const {
 
   const auto& choice = m_monitorChoices[m_selectedMonitorIndex];
   return choice.connector.empty() ? m_config->getDefaultWallpaperPath() : m_config->getWallpaperPath(choice.connector);
+}
+
+std::pair<std::string, std::string> WallpaperPanel::themeVariantPathsForSelection() const {
+  if (m_config == nullptr || m_selectedMonitorIndex >= m_monitorChoices.size()) {
+    return {};
+  }
+  const auto& wp = m_config->config().wallpaper;
+  const auto& choice = m_monitorChoices[m_selectedMonitorIndex];
+  if (choice.connector.empty()) {
+    return {
+        wallpaper::resolveThemeVariantWallpaper(wp, nullptr, ThemeMode::Light),
+        wallpaper::resolveThemeVariantWallpaper(wp, nullptr, ThemeMode::Dark),
+    };
+  }
+
+  const WaylandOutput* outputPtr = nullptr;
+  WaylandOutput fallbackOutput;
+  if (m_wayland != nullptr) {
+    for (const auto& out : m_wayland->outputs()) {
+      if (out.connectorName == choice.connector) {
+        outputPtr = &out;
+        break;
+      }
+    }
+  }
+  if (outputPtr == nullptr) {
+    fallbackOutput.connectorName = choice.connector;
+    outputPtr = &fallbackOutput;
+  }
+  return {
+      wallpaper::resolveThemeVariantWallpaper(wp, outputPtr, ThemeMode::Light),
+      wallpaper::resolveThemeVariantWallpaper(wp, outputPtr, ThemeMode::Dark),
+  };
 }
 
 std::optional<Color> WallpaperPanel::selectedFillColor() const {
@@ -1225,6 +1425,7 @@ void WallpaperPanel::syncBrowseChrome() {
         i18n::tr(favorite ? "wallpaper.panel.unfavorite-current" : "wallpaper.panel.favorite-current")
     );
   }
+  syncThemeAwareControl();
   syncThemeControls();
 }
 
@@ -1571,6 +1772,8 @@ void WallpaperPanel::rebindGrid(bool resetScroll) {
   }
   if (m_adapter != nullptr) {
     m_adapter->setCurrentWallpaperPath(currentWallpaperPathForSelection());
+    auto [lightPath, darkPath] = themeVariantPathsForSelection();
+    m_adapter->setThemeVariantPaths(std::move(lightPath), std::move(darkPath));
   }
   m_grid->notifyDataChanged();
   if (resetScroll || m_visibleEntries.empty()) {
@@ -1607,6 +1810,7 @@ void WallpaperPanel::toggleFavoriteForPath(const std::string& path) {
   refreshVisibleEntries();
   rebindGrid();
   syncBrowseChrome();
+  recordSyncedState();
   m_dirty = true;
   PanelManager::instance().refresh();
 }
@@ -1620,11 +1824,121 @@ void WallpaperPanel::applyWallpaperPath(const std::string& path, const Wallpaper
   const std::optional<std::string> connector =
       choice.connector.empty() ? std::optional<std::string>{} : std::optional<std::string>{choice.connector};
   const std::optional<ThemeMode> activeVariant = m_themeService != nullptr
-      ? std::optional<ThemeMode>{m_themeService->isLightMode() ? ThemeMode::Light : ThemeMode::Dark}
+      ? std::optional<ThemeMode>{m_themeService->resolvedMode() == "light" ? ThemeMode::Light : ThemeMode::Dark}
       : std::nullopt;
   m_config->applyWallpaperSelection(connector, path, applyTheme, allMonitorConnectors(), activeVariant);
   rebindGrid();
   syncBrowseChrome();
+  recordSyncedState();
+}
+
+void WallpaperPanel::assignSelectedWallpaper(const std::string& path, const WallpaperFavorite* applyTheme) {
+  if (m_config == nullptr || m_selectedMonitorIndex >= m_monitorChoices.size()) {
+    return;
+  }
+
+  if (m_variantTarget == VariantTarget::Active) {
+    applyWallpaperPath(path, applyTheme);
+    return;
+  }
+
+  const auto& choice = m_monitorChoices[m_selectedMonitorIndex];
+  const std::optional<std::string> connector =
+      choice.connector.empty() ? std::optional<std::string>{} : std::optional<std::string>{choice.connector};
+  const ThemeMode targetVariant = m_variantTarget == VariantTarget::Light ? ThemeMode::Light : ThemeMode::Dark;
+  m_config->setThemeVariantWallpaper(connector, path, targetVariant, /*enableThemeAware=*/true);
+  rebindGrid();
+  syncBrowseChrome();
+  recordSyncedState();
+  m_dirty = true;
+  PanelManager::instance().refresh();
+}
+
+void WallpaperPanel::scheduleExternalRefresh() {
+  if (m_rootLayout == nullptr || m_externalRefreshPending) {
+    return;
+  }
+  m_externalRefreshPending = true;
+  DeferredCall::callLater([alive = std::weak_ptr<bool>(m_alive), this] {
+    if (alive.expired() || m_rootLayout == nullptr) {
+      return;
+    }
+    PanelManager::instance().refreshPanel("wallpaper");
+  });
+}
+
+bool WallpaperPanel::hasExternalStateChanged() const {
+  if (m_config == nullptr) {
+    return false;
+  }
+  const auto& wp = m_config->config().wallpaper;
+  const std::string resolvedMode =
+      m_themeService != nullptr ? std::string(m_themeService->resolvedMode()) : std::string{};
+  const bool shellLight = m_themeService != nullptr ? m_themeService->isLightMode() : false;
+  const auto [lightVariant, darkVariant] = themeVariantPathsForSelection();
+  return currentWallpaperPathForSelection() != m_lastSyncedCurrentPath
+      || resolvedMode != m_lastSyncedResolvedMode
+      || shellLight != m_lastSyncedShellLightMode
+      || wp.themeAware != m_lastSyncedThemeAware
+      || lightVariant != m_lastSyncedLightVariantPath
+      || darkVariant != m_lastSyncedDarkVariantPath
+      || wp.fillMode != m_lastSyncedFillMode
+      || m_config->config().shell.panel.wallpaperShowNames != m_lastSyncedShowNames
+      || rootDirectoryForSelection() != m_lastSyncedRootDir
+      || m_config->config().theme != m_lastSyncedThemeConfig
+      || m_config->wallpaperFavorites() != m_lastSyncedFavorites;
+}
+
+void WallpaperPanel::recordSyncedState() {
+  if (m_config == nullptr) {
+    return;
+  }
+  const auto& wp = m_config->config().wallpaper;
+  m_lastSyncedCurrentPath = currentWallpaperPathForSelection();
+  m_lastSyncedResolvedMode = m_themeService != nullptr ? std::string(m_themeService->resolvedMode()) : std::string{};
+  m_lastSyncedShellLightMode = m_themeService != nullptr ? m_themeService->isLightMode() : false;
+  m_lastSyncedThemeAware = wp.themeAware;
+  auto [lightVariant, darkVariant] = themeVariantPathsForSelection();
+  m_lastSyncedLightVariantPath = std::move(lightVariant);
+  m_lastSyncedDarkVariantPath = std::move(darkVariant);
+  m_lastSyncedFillMode = wp.fillMode;
+  m_lastSyncedShowNames = m_config->config().shell.panel.wallpaperShowNames;
+  m_lastSyncedRootDir = rootDirectoryForSelection();
+  m_lastSyncedThemeConfig = m_config->config().theme;
+  m_lastSyncedFavorites = m_config->wallpaperFavorites();
+}
+
+void WallpaperPanel::syncFromExternalState() {
+  m_externalRefreshPending = false;
+  if (m_config == nullptr || m_rootLayout == nullptr) {
+    return;
+  }
+
+  const bool showNames = m_config->config().shell.panel.wallpaperShowNames;
+  if (showNames != m_showNames) {
+    m_showNames = showNames;
+    if (m_adapter != nullptr) {
+      m_adapter->setShowNames(m_showNames);
+    }
+  }
+
+  const std::filesystem::path currentRootDir = rootDirectoryForSelection();
+  const bool rootChanged = currentRootDir != m_lastSyncedRootDir;
+  const bool favoritesChanged = m_config->wallpaperFavorites() != m_lastSyncedFavorites;
+  if (rootChanged) {
+    m_navStack.clear();
+    refreshVisibleEntries();
+    resetSelection();
+    syncBackButton();
+  } else if (favoritesChanged) {
+    refreshVisibleEntries();
+  }
+
+  syncFillModeControl();
+  rebindGrid();
+  syncBrowseChrome();
+  recordSyncedState();
+  m_dirty = true;
 }
 
 const WallpaperFavorite* WallpaperPanel::favoriteThemeToApply(std::string_view path) const {
@@ -2004,10 +2318,13 @@ void WallpaperPanel::applyWallpaperFromEntry(const WallpaperEntry& entry) {
   }
 
   const std::string path = entry.absPath.string();
-  applyWallpaperPath(path, favoriteThemeToApply(path));
+  assignSelectedWallpaper(path, favoriteThemeToApply(path));
   kLog.info(
-      "applied wallpaper {} to {}", path,
-      m_selectedMonitorIndex == 0 ? "ALL" : m_monitorChoices[m_selectedMonitorIndex].connector
+      "applied wallpaper {} to {} (target={})", path,
+      m_selectedMonitorIndex == 0 ? "ALL" : m_monitorChoices[m_selectedMonitorIndex].connector,
+      m_variantTarget == VariantTarget::Light      ? "light"
+          : m_variantTarget == VariantTarget::Dark ? "dark"
+                                                   : "active"
   );
 }
 
@@ -2031,7 +2348,7 @@ void WallpaperPanel::applyColorWallpaper() {
 
     Color rgb = *result;
     rgb.a = 1.0F;
-    applyWallpaperPath(colorWallpaperPath(rgb), nullptr);
+    assignSelectedWallpaper(colorWallpaperPath(rgb), nullptr);
     syncBrowseChrome();
     kLog.info("applied color wallpaper {}", colorWallpaperPath(rgb));
   });

@@ -63,6 +63,8 @@ public:
   // Applies the configured Light or Dark wallpaper variant when `wallpaper.theme_aware`
   // is enabled. No-op when disabled, uninitialized, or already showing that wallpaper.
   void applyThemeVariantWallpaper(bool isLightMode);
+  static ThemeMode
+  resolveVariantThemeMode(const noctalia::theme::ThemeService* themeService, const ConfigService* config) noexcept;
   void setAutomationGate(std::function<bool()> gate);
   bool ownsSurface(wl_surface* surface) const noexcept;
   bool onPointerEvent(const PointerEvent& event);
@@ -112,6 +114,7 @@ private:
   bool automationAllowed() const noexcept;
   SwitchOutcome switchWallpaperTo(PickWallpaper action, std::optional<std::string_view> connector = std::nullopt);
   ThemeMode directoryThemeMode() const noexcept;
+  ThemeMode variantThemeMode() const noexcept;
   std::string pickRandomWallpaperPath(
       const std::vector<std::string>& candidates, const std::string& currentPath, std::string_view scope,
       std::string_view source

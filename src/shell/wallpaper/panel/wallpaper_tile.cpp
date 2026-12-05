@@ -184,6 +184,41 @@ WallpaperTile::WallpaperTile(float cellWidth, float cellHeight, float contentSca
           .participatesInLayout = false,
       })
   );
+  m_modeBadge->setExcludeSubtreeFromTabOrder(true);
+
+  m_thumbHost->addChild(
+      ui::button({
+          .out = &m_lightBadge,
+          .glyph = "sun",
+          .glyphSize = Style::fontSizeCaption * m_contentScale,
+          .variant = ButtonVariant::Primary,
+          .minWidth = badgeSize,
+          .minHeight = badgeSize,
+          .padding = Style::spaceXs * m_contentScale * 0.5F,
+          .styleRadius = Style::radiusSm,
+          .styleRadiusScale = m_contentScale,
+          .visible = false,
+          .participatesInLayout = false,
+      })
+  );
+  m_lightBadge->setExcludeSubtreeFromTabOrder(true);
+
+  m_thumbHost->addChild(
+      ui::button({
+          .out = &m_darkBadge,
+          .glyph = "moon",
+          .glyphSize = Style::fontSizeCaption * m_contentScale,
+          .variant = ButtonVariant::Secondary,
+          .minWidth = badgeSize,
+          .minHeight = badgeSize,
+          .padding = Style::spaceXs * m_contentScale * 0.5F,
+          .styleRadius = Style::radiusSm,
+          .styleRadiusScale = m_contentScale,
+          .visible = false,
+          .participatesInLayout = false,
+      })
+  );
+  m_darkBadge->setExcludeSubtreeFromTabOrder(true);
 
   m_layout->addChild(
       ui::label({
@@ -244,6 +279,24 @@ void WallpaperTile::layoutThumbOverlays() {
     m_modeBadge->setPosition(std::round((cornerBox - btnW) * 0.5F), std::round(h - btnH - (cornerBox - btnH) * 0.5F));
     m_modeBadge->setSize(btnW, btnH);
   }
+
+  const float cornerBox = starButtonSize(m_contentScale);
+  const float badgeGap = Style::spaceXs * 0.5F * m_contentScale;
+  float nextTopLeftX = 0.0F;
+  const auto placeTopLeftBadge = [&](Button* badge) {
+    if (badge == nullptr || !badge->visible()) {
+      return;
+    }
+    const float btnW = badge->width() > 0.0F ? badge->width() : modeBadgeSize(m_contentScale);
+    const float btnH = badge->height() > 0.0F ? badge->height() : btnW;
+    const float margin = std::round((cornerBox - btnH) * 0.5F);
+    const float posX = nextTopLeftX > 0.0F ? nextTopLeftX : margin;
+    badge->setPosition(posX, margin);
+    badge->setSize(btnW, btnH);
+    nextTopLeftX = posX + btnW + badgeGap;
+  };
+  placeTopLeftBadge(m_lightBadge);
+  placeTopLeftBadge(m_darkBadge);
 
   if (m_folderGlyph != nullptr) {
     const float folderSize = m_folderGlyph->width() > 0.0F ? m_folderGlyph->width() : std::min(w, h) * 0.45F;
@@ -312,6 +365,12 @@ void WallpaperTile::doLayout(Renderer& renderer) {
   if (m_modeBadge != nullptr) {
     m_modeBadge->layout(renderer);
   }
+  if (m_lightBadge != nullptr) {
+    m_lightBadge->layout(renderer);
+  }
+  if (m_darkBadge != nullptr) {
+    m_darkBadge->layout(renderer);
+  }
 }
 
 void WallpaperTile::setEntry(const WallpaperEntry& entry, Renderer& renderer) {
@@ -354,6 +413,12 @@ void WallpaperTile::setEntry(const WallpaperEntry& entry, Renderer& renderer) {
     }
     if (m_modeBadge != nullptr) {
       m_modeBadge->setVisible(false);
+    }
+    if (m_lightBadge != nullptr) {
+      m_lightBadge->setVisible(false);
+    }
+    if (m_darkBadge != nullptr) {
+      m_darkBadge->setVisible(false);
     }
     applyVisualState();
     layoutThumbOverlays();
@@ -511,6 +576,19 @@ void WallpaperTile::setFavoriteState(bool favorited, std::optional<ThemeMode> th
   }
   applyStarVisualState();
   applyVisualState();
+  layoutThumbOverlays();
+}
+
+void WallpaperTile::setThemeVariantBadges(bool isLightVariant, bool isDarkVariant) {
+  const bool show = m_hasEntry && !m_entry.isDir;
+  m_isLightVariant = show && isLightVariant;
+  m_isDarkVariant = show && isDarkVariant;
+  if (m_lightBadge != nullptr) {
+    m_lightBadge->setVisible(m_isLightVariant);
+  }
+  if (m_darkBadge != nullptr) {
+    m_darkBadge->setVisible(m_isDarkVariant);
+  }
   layoutThumbOverlays();
 }
 void WallpaperTile::setHoveredVisual(bool hovered) {

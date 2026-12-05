@@ -40,6 +40,10 @@ std::string resolveEffectiveCursorTheme(const CursorConfig& cfg, bool isLightMod
 // Validates that `themeId` is safe for INI config files and compositor IPC arguments.
 bool isValidCursorThemeId(std::string_view themeId);
 
+// Builds an atomic semicolon-separated `hyprctl --batch` command for setting env vars
+// and applying the live cursor theme/size. Returns empty string if `themeId` is invalid.
+std::string buildHyprlandCursorBatchCommand(std::string_view themeId, int size, bool hasHyprcursor);
+
 // Atomically updates XCursor default index.theme, GTK 3/4 settings.ini, and KDE kcminputrc
 // under `paths`, preserving unrelated INI sections and keys.
 bool writeCursorThemeFiles(const std::string& themeId, int size, const CursorApplyPaths& paths);
