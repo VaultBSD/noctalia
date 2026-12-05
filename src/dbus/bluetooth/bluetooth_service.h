@@ -44,6 +44,9 @@ namespace noctalia::platform {
         { svc.pair(std::string{}) } -> std::same_as<bool>;
         { svc.setTrusted(std::string{}, false) } -> std::same_as<void>;
         { svc.forget(std::string{}) } -> std::same_as<void>;
+        { svc.setAudioProfile(std::string{}, std::string{}) } -> std::same_as<bool>;
+        { svc.setAudioCodec(std::string{}, std::string{}, std::string{}) } -> std::same_as<bool>;
+        { constSvc.audioControlFailureCount() } -> std::same_as<std::uint64_t>;
         { svc.refreshBatteryFromUPower() } -> std::same_as<void>;
         { svc.setConnectWhenEnabled(false) } -> std::same_as<void>;
         { svc.setConnectionNotifications(false) } -> std::same_as<void>;
@@ -86,6 +89,9 @@ public:
   bool pair(const std::string& devicePath);
   void setTrusted(const std::string& devicePath, bool trusted);
   void forget(const std::string& devicePath);
+  bool setAudioProfile(const std::string& devicePath, const std::string& profile);
+  bool setAudioCodec(const std::string& devicePath, const std::string& codec, const std::string& quality);
+  [[nodiscard]] std::uint64_t audioControlFailureCount() const noexcept { return m_audioControlFailureCount; }
 
   void refreshBatteryFromUPower();
 
@@ -132,6 +138,7 @@ private:
   Timer m_connectPassTimer;
   std::deque<std::string> m_connectQueue;
   std::uint64_t m_connectPassGeneration = 0;
+  std::uint64_t m_audioControlFailureCount = 0;
   bool m_connectPassActive = false;
   bool m_connectWhenEnabled = false;
   bool m_connectionNotifications = false;

@@ -63,7 +63,7 @@ ControlCenterPanel::ControlCenterPanel(const ControlCenterServices& services) {
   );
   m_tabs[tabIndex(TabId::Audio)] = std::make_unique<AudioTab>(
       services.audio, services.easyEffects, services.mpris, services.config, wayland,
-      PanelManager::instance().renderContext()
+      PanelManager::instance().renderContext(), services.bluetooth
   );
   m_tabs[tabIndex(TabId::Weather)] = std::make_unique<WeatherTab>(services.weather, services.config);
   m_tabs[tabIndex(TabId::Calendar)] =

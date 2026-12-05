@@ -3,6 +3,7 @@
 #include "config/config_service.h"
 #include "core/log.h"
 #include "core/ui_phase.h"
+#include "dbus/bluetooth/bluetooth_service.h"
 #include "dbus/mpris/mpris_service.h"
 #include "i18n/i18n.h"
 #include "pipewire/pipewire_service.h"
@@ -19,6 +20,8 @@
 #include "ui/controls/context_menu.h"
 #include "ui/controls/context_menu_popup.h"
 #include "ui/controls/image.h"
+#include "ui/controls/segmented.h"
+#include "ui/controls/select.h"
 #include "ui/palette.h"
 #include "util/string_utils.h"
 
@@ -1456,10 +1459,10 @@ namespace {
 
 AudioTab::AudioTab(
     PipeWireService* audio, EasyEffectsService* easyEffects, MprisService* mpris, ConfigService* config,
-    WaylandConnection* wayland, RenderContext* renderContext
+    WaylandConnection* wayland, RenderContext* renderContext, BluetoothService* bluetooth
 )
-    : m_audio(audio), m_easyEffects(easyEffects), m_mpris(mpris), m_config(config), m_wayland(wayland),
-      m_renderContext(renderContext) {
+    : m_audio(audio), m_easyEffects(easyEffects), m_mpris(mpris), m_config(config), m_bluetooth(bluetooth),
+      m_wayland(wayland), m_renderContext(renderContext) {
   m_appIconColorizeConn =
       shellAppIconColorizationChanged().connect([] { PanelManager::instance().requestUpdateOnly(); });
 }
@@ -1665,166 +1668,235 @@ std::unique_ptr<Flex> AudioTab::createDeviceVolumeCard(DeviceVolumeCardSpec card
   const float scale = contentScale();
   const float sliderMax = sliderMaxPercent() / 100.0F;
 
-  return ui::column(
-      {
-          .flexGrow = 1.0F,
-          .configure =
-              [scale, opacity = panelCardOpacity()](Flex& column) {
-                applySectionCardStyle(column, scale, opacity);
-                column.setGap(Style::spaceXs * scale);
-              },
-      },
-      ui::row(
-          {
-              .out = &card.state.menuAnchor,
-              .align = FlexAlign::Center,
-              .justify = FlexJustify::SpaceBetween,
-              .gap = Style::spaceXs * scale,
-          },
-          ui::column(
-              {
-                  .align = FlexAlign::Stretch,
-                  .justify = FlexJustify::Center,
-                  .gap = 0.0F,
-                  .flexGrow = 1.0F,
-              },
-              ui::label({
-                  .text = i18n::tr(card.devicePrefixKey),
-                  .fontSize = Style::fontSizeTitle * scale,
-                  .fontWeight = FontWeight::Bold,
-                  .color = colorSpecFromRole(ColorRole::OnSurface),
-                  .maxLines = 1,
-              }),
-              ui::label({
-                  .out = &card.state.deviceLabel,
-                  .text = i18n::tr(card.noDeviceKey),
-                  .fontSize = Style::fontSizeCaption * scale,
-                  .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
-                  .maxLines = 1,
-                  .ellipsize = TextEllipsize::Middle,
-                  .flexGrow = 1.0F,
-              })
-          ),
-          ui::button({
-              .out = &card.state.menuButton,
-              .glyph = "more-vertical",
-              .glyphSize = Style::fontSizeCaption * scale,
-              .enabled = false,
-              .variant = ButtonVariant::Ghost,
-              .minWidth = Style::controlHeightSm * scale,
-              .minHeight = Style::controlHeightSm * scale,
-              .padding = Style::spaceXs * scale,
-              .styleRadius = Style::radiusMd,
-              .styleRadiusScale = scale,
-              .onClick =
-                  [this, state = &card.state, menu = card.deviceMenu] {
-                    const bool wasOpen = m_deviceMenuPopup != nullptr && m_deviceMenuPopup->isOpen();
-                    const bool wasOpenForThisCard = wasOpen && m_openDeviceMenuCard == state;
-                    if (wasOpen) {
-                      m_deviceMenuPopup->close();
-                      PanelManager::instance().clearActivePopup();
-                      m_openDeviceMenuCard = nullptr;
-                    }
-                    if (!wasOpenForThisCard) {
-                      openDeviceMenu(*state, menu);
-                    }
+  auto
+      cardColumn =
+          ui::
+              column(
+                  {
+                      .flexGrow = 1.0F,
+                      .configure =
+                          [scale, opacity = panelCardOpacity()](Flex& column) {
+                            applySectionCardStyle(column, scale, opacity);
+                            column.setGap(Style::spaceXs * scale);
+                          },
                   },
-          })
-      ),
-      ui::row(
-          {
-              .align = FlexAlign::Center,
-              .gap = Style::spaceXs * scale,
-          },
-          ui::slider({
-              .out = &card.state.slider,
-              .minValue = 0.0F,
-              .maxValue = sliderMax,
-              .step = 0.01F,
-              .trackHeight = Style::sliderTrackHeight * scale,
-              .thumbSize = Style::sliderThumbSize * scale,
-              .controlHeight = Style::controlHeight * scale,
-              .flexGrow = 1.0F,
-              .onValueChanged =
-                  [this, state = &card.state, queueVolume = card.queueVolume](double value) {
-                    if (state->syncing || m_audio == nullptr) {
-                      return;
-                    }
-                    state->volumeDebounceTimer.stop();
-                    queueVolume(static_cast<float>(value));
-                    flushPendingVolumes();
-                    if (state->valueLabel != nullptr) {
-                      state->valueLabel->setText(std::format("{:.0F}%", value * 100.0F));
-                    }
-                  },
-              .onDragEnd =
-                  [this, state = &card.state] {
-                    state->volumeDebounceTimer.stop();
-                    flushPendingVolumes();
-                  },
-          }),
-          ui::row(
-              {
-                  .align = FlexAlign::Center,
-                  .gap = Style::spaceSm * scale,
-              },
-              ui::label({
-                  .out = &card.state.valueLabel,
-                  .text = "0%",
-                  .fontSize = Style::fontSizeBody * scale,
-                  .fontWeight = FontWeight::Bold,
-                  .minWidth = kValueLabelWidth * scale,
-                  .textAlign = TextAlign::End,
-              }),
-              ui::button({
-                  .out = &card.state.muteButton,
-                  .glyph = std::string(card.muteGlyph),
-                  .glyphSize = Style::fontSizeBody * scale,
-                  .variant = ButtonVariant::Default,
-                  .minWidth = Style::controlHeightSm * scale,
-                  .minHeight = Style::controlHeightSm * scale,
-                  .padding = Style::spaceXs * scale,
-                  .styleRadius = Style::radiusMd,
-                  .styleRadiusScale = scale,
-                  .onClick =
-                      [this, toggleMute = card.toggleMute] {
-                        if (m_audio == nullptr || !toggleMute) {
-                          return;
-                        }
-
-                        toggleMute();
+                  ui::row(
+                      {
+                          .out = &card.state.menuAnchor,
+                          .align = FlexAlign::Center,
+                          .justify = FlexJustify::SpaceBetween,
+                          .gap = Style::spaceXs * scale,
                       },
-              })
-          )
-      ),
-      ui::row(
-          {
-              .out = &card.state.effectsProfileRow,
-              .align = FlexAlign::Center,
-              .gap = Style::spaceSm * scale,
-              .visible = false,
-              .participatesInLayout = false,
-          },
-          ui::label({
-              .text = i18n::tr("control-center.audio.effects-profile") + ":",
-              .fontSize = Style::fontSizeCaption * scale,
-              .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
-          }),
-          ui::select({
-              .out = &card.state.effectsProfileSelect,
-              .placeholder = i18n::tr("control-center.audio.choose-effects-profile"),
-              .fontSize = Style::fontSizeCaption * scale,
-              .controlHeight = Style::controlHeightSm * scale,
-              .horizontalPadding = Style::spaceSm * scale,
-              .glyphSize = Style::fontSizeBody * scale,
-              .notifyOnReselect = true,
-              .enabled = false,
-              .surfaceOpacity = panelCardOpacity(),
-              .height = Style::controlHeightSm * scale,
-              .flexGrow = 1.0F,
-          })
-      )
-  );
+                      ui::column(
+                          {
+                              .align = FlexAlign::Stretch,
+                              .justify = FlexJustify::Center,
+                              .gap = 0.0F,
+                              .flexGrow = 1.0F,
+                          },
+                          ui::label({
+                              .text = i18n::tr(card.devicePrefixKey),
+                              .fontSize = Style::fontSizeTitle * scale,
+                              .fontWeight = FontWeight::Bold,
+                              .color = colorSpecFromRole(ColorRole::OnSurface),
+                              .maxLines = 1,
+                          }),
+                          ui::label({
+                              .out = &card.state.deviceLabel,
+                              .text = i18n::tr(card.noDeviceKey),
+                              .fontSize = Style::fontSizeCaption * scale,
+                              .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+                              .maxLines = 1,
+                              .ellipsize = TextEllipsize::Middle,
+                              .flexGrow = 1.0F,
+                          })
+                      ),
+                      ui::button(
+                          {
+                              .out = &card.state.menuButton,
+                              .glyph = "more-vertical",
+                              .glyphSize = Style::fontSizeCaption * scale,
+                              .enabled = false,
+                              .variant = ButtonVariant::Ghost,
+                              .minWidth = Style::controlHeightSm * scale,
+                              .minHeight = Style::controlHeightSm * scale,
+                              .padding = Style::spaceXs * scale,
+                              .styleRadius = Style::radiusMd,
+                              .styleRadiusScale = scale,
+                              .onClick =
+                                  [this, state = &card.state, menu = card.deviceMenu] {
+                                    const bool wasOpen = m_deviceMenuPopup != nullptr && m_deviceMenuPopup->isOpen();
+                                    const bool wasOpenForThisCard = wasOpen && m_openDeviceMenuCard == state;
+                                    if (wasOpen) {
+                                      m_deviceMenuPopup->close();
+                                      PanelManager::instance().clearActivePopup();
+                                      m_openDeviceMenuCard = nullptr;
+                                    }
+                                    if (!wasOpenForThisCard) {
+                                      openDeviceMenu(*state, menu);
+                                    }
+                                  },
+                          }
+                      )
+                  ),
+                  ui::row(
+                      {
+                          .align = FlexAlign::Center,
+                          .gap = Style::spaceXs * scale,
+                      },
+                      ui::slider(
+                          {
+                              .out = &card.state.slider,
+                              .minValue = 0.0F,
+                              .maxValue = sliderMax,
+                              .step = 0.01F,
+                              .trackHeight = Style::sliderTrackHeight * scale,
+                              .thumbSize = Style::sliderThumbSize * scale,
+                              .controlHeight = Style::controlHeight * scale,
+                              .flexGrow = 1.0F,
+                              .onValueChanged =
+                                  [this, state = &card.state, queueVolume = card.queueVolume](double value) {
+                                    if (state->syncing || m_audio == nullptr) {
+                                      return;
+                                    }
+                                    state->volumeDebounceTimer.stop();
+                                    queueVolume(static_cast<float>(value));
+                                    flushPendingVolumes();
+                                    if (state->valueLabel != nullptr) {
+                                      state->valueLabel->setText(std::format("{:.0F}%", value * 100.0F));
+                                    }
+                                  },
+                              .onDragEnd =
+                                  [this, state = &card.state] {
+                                    state->volumeDebounceTimer.stop();
+                                    flushPendingVolumes();
+                                  },
+                          }
+                      ),
+                      ui::row(
+                          {
+                              .align = FlexAlign::Center,
+                              .gap = Style::spaceSm * scale,
+                          },
+                          ui::label(
+                              {
+                                  .out = &card.state.valueLabel,
+                                  .text = "0%",
+                                  .fontSize = Style::fontSizeBody * scale,
+                                  .fontWeight = FontWeight::Bold,
+                                  .minWidth = kValueLabelWidth * scale,
+                                  .textAlign = TextAlign::End,
+                              }
+                          ),
+                          ui::button(
+                              {
+                                  .out = &card.state.muteButton,
+                                  .glyph = std::string(card.muteGlyph),
+                                  .glyphSize = Style::fontSizeBody * scale,
+                                  .variant = ButtonVariant::Default,
+                                  .minWidth = Style::controlHeightSm * scale,
+                                  .minHeight = Style::controlHeightSm * scale,
+                                  .padding = Style::spaceXs * scale,
+                                  .styleRadius = Style::radiusMd,
+                                  .styleRadiusScale = scale,
+                                  .onClick =
+                                      [this, toggleMute = card.toggleMute] {
+                                        if (m_audio == nullptr || !toggleMute) {
+                                          return;
+                                        }
+
+                                        toggleMute();
+                                      },
+                              }
+                          )
+                      )
+                  ),
+                  ui::row(
+                      {
+                          .out = &card.state.effectsProfileRow,
+                          .align = FlexAlign::Center,
+                          .gap = Style::spaceSm * scale,
+                          .visible = false,
+                          .participatesInLayout = false,
+                      },
+                      ui::label({
+                          .text = i18n::tr("control-center.audio.effects-profile") + ":",
+                          .fontSize = Style::fontSizeCaption * scale,
+                          .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+                      }),
+                      ui::select({
+                          .out = &card.state.effectsProfileSelect,
+                          .placeholder = i18n::tr("control-center.audio.choose-effects-profile"),
+                          .fontSize = Style::fontSizeCaption * scale,
+                          .controlHeight = Style::controlHeightSm * scale,
+                          .horizontalPadding = Style::spaceSm * scale,
+                          .glyphSize = Style::fontSizeBody * scale,
+                          .notifyOnReselect = true,
+                          .enabled = false,
+                          .surfaceOpacity = panelCardOpacity(),
+                          .height = Style::controlHeightSm * scale,
+                          .flexGrow = 1.0F,
+                      })
+                  )
+              );
+
+  if (card.showBluetoothAudioControls) {
+    cardColumn->addChild(
+        ui::column(
+            {
+                .out = &m_btAudioSection,
+                .align = FlexAlign::Stretch,
+                .gap = Style::spaceXs * scale,
+                .visible = false,
+                .participatesInLayout = false,
+            },
+            ui::label({
+                .out = &m_btAudioModeLabel,
+                .text = i18n::tr("control-center.audio.bluetooth-mode"),
+                .fontSize = Style::fontSizeCaption * scale,
+                .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+                .maxLines = 1,
+                .ellipsize = TextEllipsize::Middle,
+            }),
+            ui::segmented({
+                .out = &m_btAudioModeSegmented,
+                .fontSize = Style::fontSizeCaption * scale,
+                .scale = scale,
+                .compact = true,
+                .surfaceRole = ColorRole::Surface,
+                .equalSegmentWidths = true,
+            }),
+            ui::row(
+                {
+                    .out = &m_btAudioCodecRow,
+                    .align = FlexAlign::Center,
+                    .gap = Style::spaceSm * scale,
+                    .visible = false,
+                    .participatesInLayout = false,
+                },
+                ui::label({
+                    .text = i18n::tr("control-center.audio.bluetooth-codec") + ":",
+                    .fontSize = Style::fontSizeCaption * scale,
+                    .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+                }),
+                ui::select({
+                    .out = &m_btAudioCodecSelect,
+                    .placeholder = i18n::tr("control-center.audio.choose-bluetooth-codec"),
+                    .fontSize = Style::fontSizeCaption * scale,
+                    .controlHeight = Style::controlHeightSm * scale,
+                    .horizontalPadding = Style::spaceSm * scale,
+                    .glyphSize = Style::fontSizeBody * scale,
+                    .enabled = false,
+                    .surfaceOpacity = panelCardOpacity(),
+                    .height = Style::controlHeightSm * scale,
+                    .flexGrow = 1.0F,
+                })
+            )
+        )
+    );
+  }
+
+  return cardColumn;
 }
 
 std::unique_ptr<Flex> AudioTab::create() {
@@ -1870,6 +1942,7 @@ std::unique_ptr<Flex> AudioTab::create() {
                     m_audio->setSinkMuted(sink->id, !sink->muted);
                     PanelManager::instance().refresh();
                   },
+              .showBluetoothAudioControls = true,
           }),
           createDeviceVolumeCard({
               .state = m_inputDeviceVolume,
@@ -1948,6 +2021,7 @@ void AudioTab::doLayout(Renderer& renderer, float contentWidth, float bodyHeight
   }
 
   syncValueLabelWidths(renderer);
+  syncBluetoothAudioControls();
 
   m_rootLayout->setSize(contentWidth, bodyHeight);
   m_rootLayout->layout(renderer);
@@ -1957,6 +2031,10 @@ void AudioTab::doUpdate(Renderer& renderer) {
   rebuildProgramVolumes(renderer);
   syncValueLabelWidths(renderer);
   syncEffectsProfileControls(renderer);
+  const bool btControlsChanged = syncBluetoothAudioControls();
+  if (btControlsChanged && m_rootLayout != nullptr) {
+    m_rootLayout->layout(renderer);
+  }
 
   if (m_audio != nullptr) {
     const AudioState& state = m_audio->state();
@@ -2082,6 +2160,15 @@ void AudioTab::onClose() {
   m_inputList = nullptr;
   m_outputDeviceVolume = {};
   m_inputDeviceVolume = {};
+  m_btAudioSection = nullptr;
+  m_btAudioModeLabel = nullptr;
+  m_btAudioModeSegmented = nullptr;
+  m_btAudioCodecRow = nullptr;
+  m_btAudioCodecSelect = nullptr;
+  m_btAudioDevicePath.clear();
+  m_btProfileOptions.clear();
+  m_btCodecOptions.clear();
+  m_lastBluetoothAudioKey.clear();
   m_lastEffectsProfileListKey.clear();
   m_lastOutputWidth = -1.0F;
   m_lastInputWidth = -1.0F;
@@ -2190,6 +2277,166 @@ void AudioTab::syncEffectsProfileControls(Renderer& /*renderer*/) {
       inputProfiles, activeInput, m_inputDeviceVolume.effectsProfileRow, m_inputDeviceVolume.effectsProfileSelect,
       AudioEffectsProfileKind::Input
   );
+}
+
+bool AudioTab::syncBluetoothAudioControls() {
+  if (m_btAudioSection == nullptr) {
+    return false;
+  }
+  const AudioNode* defaultSink = m_audio != nullptr ? m_audio->defaultSink() : nullptr;
+  const AudioNode* defaultSource = m_audio != nullptr ? m_audio->defaultSource() : nullptr;
+  const BluetoothDeviceInfo* btDev = m_bluetooth != nullptr
+      ? findActiveBluetoothAudioDevice(m_bluetooth->devices(), defaultSink, defaultSource)
+      : nullptr;
+
+  std::string key;
+  if (btDev == nullptr) {
+    key = "none";
+  } else {
+    const bool sinkMatched = defaultSink != nullptr && audioNodeMatchesBluetoothDevice(*defaultSink, *btDev);
+    key = btDev->path;
+    key.push_back('\n');
+    key += btDev->alias;
+    key.push_back('\n');
+    key += sinkMatched ? '1' : '0';
+    key.push_back('\n');
+    key += btDev->activeAudioProfile;
+    key.push_back('\n');
+    key += btDev->activeAudioCodec;
+    key.push_back('\n');
+    key += btDev->audioQuality;
+    key.push_back('\n');
+    for (const auto& p : btDev->availableAudioProfiles) {
+      key += p;
+      key.push_back(',');
+    }
+    key.push_back('\n');
+    for (const auto& c : btDev->availableAudioCodecs) {
+      key += c;
+      key.push_back(',');
+    }
+    key.push_back('\n');
+    key += std::to_string(m_bluetooth->audioControlFailureCount());
+  }
+
+  if (key == m_lastBluetoothAudioKey) {
+    return false;
+  }
+  m_lastBluetoothAudioKey = std::move(key);
+
+  if (btDev == nullptr) {
+    m_btAudioDevicePath.clear();
+    m_btProfileOptions.clear();
+    m_btCodecOptions.clear();
+    m_btAudioSection->setVisible(false);
+    m_btAudioSection->setParticipatesInLayout(false);
+    if (m_btAudioModeSegmented != nullptr) {
+      m_btAudioModeSegmented->setOnChange(nullptr);
+    }
+    if (m_btAudioCodecSelect != nullptr) {
+      m_btAudioCodecSelect->setOnSelectionChanged(nullptr);
+      m_btAudioCodecSelect->clearSelection();
+    }
+    return true;
+  }
+
+  m_btAudioDevicePath = btDev->path;
+  m_btAudioSection->setVisible(true);
+  m_btAudioSection->setParticipatesInLayout(true);
+
+  if (m_btAudioModeLabel != nullptr) {
+    const bool sinkMatched = defaultSink != nullptr && audioNodeMatchesBluetoothDevice(*defaultSink, *btDev);
+    m_btAudioModeLabel->setText(
+        sinkMatched ? i18n::tr("control-center.audio.bluetooth-mode")
+                    : i18n::tr("control-center.audio.bluetooth-mode-device", "device", btDev->alias)
+    );
+  }
+
+  if (m_btAudioModeSegmented != nullptr) {
+    auto nextProfiles = bluetoothAudioProfileOptions(*btDev);
+    const bool profilesChanged = nextProfiles.size() != m_btProfileOptions.size()
+        || !std::ranges::equal(nextProfiles, m_btProfileOptions, [](const auto& a, const auto& b) {
+                                   return a.id == b.id && a.shortLabel == b.shortLabel;
+                                 });
+    if (profilesChanged) {
+      m_btProfileOptions = std::move(nextProfiles);
+      m_btAudioModeSegmented->setOnChange(nullptr);
+      m_btAudioModeSegmented->clearOptions();
+      for (std::size_t i = 0; i < m_btProfileOptions.size(); ++i) {
+        m_btAudioModeSegmented->addOption(m_btProfileOptions[i].shortLabel);
+        m_btAudioModeSegmented->setOptionTooltip(i, m_btProfileOptions[i].label);
+      }
+      m_btAudioModeSegmented->setOnChange([this](std::size_t index) {
+        if (m_bluetooth == nullptr || m_btAudioDevicePath.empty() || index >= m_btProfileOptions.size()) {
+          return;
+        }
+        if (!m_bluetooth->setAudioProfile(m_btAudioDevicePath, m_btProfileOptions[index].id)) {
+          snapBackBluetoothAudioControls();
+        }
+        PanelManager::instance().refresh();
+      });
+    }
+    if (const auto idx = activeAudioProfileIndex(*btDev, m_btProfileOptions); idx.has_value()) {
+      m_btAudioModeSegmented->setSelectedIndexSilently(*idx);
+    }
+  }
+
+  if (m_btAudioCodecRow != nullptr && m_btAudioCodecSelect != nullptr) {
+    m_btCodecOptions = bluetoothAudioCodecOptions(*btDev);
+    const bool showCodec = !m_btCodecOptions.empty();
+    m_btAudioCodecRow->setVisible(showCodec);
+    m_btAudioCodecRow->setParticipatesInLayout(showCodec);
+    m_btAudioCodecSelect->setEnabled(showCodec);
+    m_btAudioCodecSelect->setOnSelectionChanged(nullptr);
+    std::vector<std::string> codecLabels;
+    codecLabels.reserve(m_btCodecOptions.size());
+    for (const auto& opt : m_btCodecOptions) {
+      codecLabels.push_back(opt.label);
+    }
+    m_btAudioCodecSelect->setOptions(std::move(codecLabels));
+    if (const auto idx = activeAudioCodecIndex(*btDev, m_btCodecOptions); idx.has_value()) {
+      m_btAudioCodecSelect->setSelectedIndexSilently(*idx);
+    } else {
+      m_btAudioCodecSelect->clearSelection();
+    }
+    if (showCodec) {
+      m_btAudioCodecSelect->setOnSelectionChanged([this](std::size_t index, std::string_view /*label*/) {
+        if (m_bluetooth == nullptr || m_btAudioDevicePath.empty() || index >= m_btCodecOptions.size()) {
+          return;
+        }
+        const auto& opt = m_btCodecOptions[index];
+        if (!m_bluetooth->setAudioCodec(m_btAudioDevicePath, opt.codec, opt.quality)) {
+          snapBackBluetoothAudioControls();
+        }
+        PanelManager::instance().refresh();
+      });
+    }
+  }
+
+  return true;
+}
+
+void AudioTab::snapBackBluetoothAudioControls() {
+  m_lastBluetoothAudioKey.clear();
+  if (m_bluetooth == nullptr || m_btAudioDevicePath.empty()) {
+    return;
+  }
+  const auto it = std::ranges::find(m_bluetooth->devices(), m_btAudioDevicePath, &BluetoothDeviceInfo::path);
+  if (it == m_bluetooth->devices().end()) {
+    return;
+  }
+  if (m_btAudioModeSegmented != nullptr) {
+    if (const auto idx = activeAudioProfileIndex(*it, m_btProfileOptions); idx.has_value()) {
+      m_btAudioModeSegmented->setSelectedIndexSilently(*idx);
+    }
+  }
+  if (m_btAudioCodecSelect != nullptr) {
+    if (const auto idx = activeAudioCodecIndex(*it, m_btCodecOptions); idx.has_value()) {
+      m_btAudioCodecSelect->setSelectedIndexSilently(*idx);
+    } else {
+      m_btAudioCodecSelect->clearSelection();
+    }
+  }
 }
 
 void AudioTab::rebuildProgramVolumes(Renderer& renderer) {

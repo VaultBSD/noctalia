@@ -1,17 +1,22 @@
 #include "shell/control_center/tabs/bluetooth_tab.h"
 
 #include "core/ui_phase.h"
+#include "dbus/bluetooth/bluetooth_audio_options.h"
 #include "dbus/bluetooth/bluetooth_uuid_names.h"
 #include "i18n/i18n.h"
 #include "render/core/renderer.h"
 #include "shell/panel/panel_manager.h"
 #include "ui/builders.h"
 #include "ui/controls/collapsible.h"
+#include "ui/controls/glyph.h"
+#include "ui/controls/segmented.h"
+#include "ui/controls/select.h"
 #include "ui/palette.h"
 #include "ui/style.h"
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -147,7 +152,8 @@ namespace {
 class BluetoothDeviceRow : public Collapsible {
 public:
   BluetoothDeviceRow(BluetoothDeviceInfo device, BluetoothService* service, float scale)
-      : m_device(std::move(device)), m_service(service) {
+      : m_device(std::move(device)), m_service(service),
+        m_lastAudioControlFailureCount(service != nullptr ? service->audioControlFailureCount() : 0) {
     applyExpandableRowStyle(*this, scale);
 
     auto header = makeExpandableRowHeader(scale);
@@ -158,15 +164,65 @@ public:
             .color = colorSpecFromRole(ColorRole::OnSurface),
         })
     );
-    header->addChild(
-        ui::label({
-            .text = m_device.alias,
-            .fontSize = Style::fontSizeBody * scale,
-            .fontWeight = m_device.connected ? FontWeight::Bold : FontWeight::Normal,
-            .color = colorSpecFromRole(ColorRole::OnSurface),
-            .flexGrow = 1.0F,
-        })
-    );
+    const bool hasAudioControls = m_device.connected && !m_device.availableAudioProfiles.empty();
+    if (hasAudioControls) {
+      const std::string summary = bluetoothAudioSummaryText(m_device);
+      auto titleColumn = ui::column(
+          {
+              .align = FlexAlign::Start,
+              .gap = Style::spaceXs * 0.5F * scale,
+              .flexGrow = 1.0F,
+          },
+          ui::label({
+              .text = m_device.alias,
+              .fontSize = Style::fontSizeBody * scale,
+              .fontWeight = FontWeight::Bold,
+              .color = colorSpecFromRole(ColorRole::OnSurface),
+              .maxLines = 1,
+              .ellipsize = TextEllipsize::Middle,
+          }),
+          ui::row(
+              {
+                  .out = &m_audioSummaryPill,
+                  .align = FlexAlign::Center,
+                  .gap = Style::spaceXs * 0.5F * scale,
+                  .visible = !summary.empty(),
+                  .participatesInLayout = !summary.empty(),
+                  .configure =
+                      [scale](Flex& pill) {
+                        pill.setStyleRadius(Style::radiusSm, scale);
+                        pill.setFill(colorSpecFromRole(ColorRole::SurfaceContainer));
+                        pill.setPadding(2.0F * scale, Style::spaceXs * scale);
+                      },
+              },
+              ui::glyph({
+                  .out = &m_audioSummaryGlyph,
+                  .glyph = bluetoothAudioProfileGlyph(m_device.activeAudioProfile),
+                  .glyphSize = Style::fontSizeCaption * scale,
+                  .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+              }),
+              ui::label({
+                  .out = &m_audioSummaryLabel,
+                  .text = summary,
+                  .fontSize = Style::fontSizeCaption * scale,
+                  .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+                  .maxLines = 1,
+                  .ellipsize = TextEllipsize::End,
+              })
+          )
+      );
+      header->addChild(std::move(titleColumn));
+    } else {
+      header->addChild(
+          ui::label({
+              .text = m_device.alias,
+              .fontSize = Style::fontSizeBody * scale,
+              .fontWeight = m_device.connected ? FontWeight::Bold : FontWeight::Normal,
+              .color = colorSpecFromRole(ColorRole::OnSurface),
+              .flexGrow = 1.0F,
+          })
+      );
+    }
 
     auto metrics = ui::row({
         .align = FlexAlign::Center,
@@ -244,6 +300,76 @@ public:
 
     auto bodyColumn = makeExpandableRowBody(scale);
 
+    if (hasAudioControls) {
+      m_profileOptions = bluetoothAudioProfileOptions(m_device);
+      std::vector<ui::SegmentedOption> profileSegOptions;
+      profileSegOptions.reserve(m_profileOptions.size());
+      for (const auto& opt : m_profileOptions) {
+        profileSegOptions.push_back(ui::SegmentedOption{.label = opt.label});
+      }
+      bodyColumn->addChild(makeExpandableRowDetail(
+          i18n::tr("control-center.bluetooth.audio-mode"),
+          ui::segmented({
+              .out = &m_audioModeSegmented,
+              .options = std::move(profileSegOptions),
+              .selectedIndex = activeAudioProfileIndex(m_device, m_profileOptions),
+              .fontSize = Style::fontSizeCaption * scale,
+              .scale = scale,
+              .compact = true,
+              .surfaceRole = ColorRole::SurfaceContainer,
+              .onChange =
+                  [this](std::size_t index) {
+                    if (m_service != nullptr && index < m_profileOptions.size()) {
+                      if (!m_service->setAudioProfile(m_device.path, m_profileOptions[index].id)) {
+                        syncAudioSelection();
+                      }
+                      PanelManager::instance().refresh();
+                    }
+                  },
+          }),
+          scale
+      ));
+
+      m_codecOptions = bluetoothAudioCodecOptions(m_device);
+      std::vector<std::string> codecLabels;
+      codecLabels.reserve(m_codecOptions.size());
+      for (const auto& opt : m_codecOptions) {
+        codecLabels.push_back(opt.label);
+      }
+      const auto selectedCodec = activeAudioCodecIndex(m_device, m_codecOptions);
+      auto codecRow = makeExpandableRowDetail(
+          i18n::tr("control-center.bluetooth.audio-codec"),
+          ui::select({
+              .out = &m_audioCodecSelect,
+              .options = std::move(codecLabels),
+              .selectedIndex = selectedCodec,
+              .clearSelection = !selectedCodec.has_value(),
+              .placeholder = i18n::tr("control-center.audio.choose-bluetooth-codec"),
+              .fontSize = Style::fontSizeCaption * scale,
+              .controlHeight = Style::controlHeightSm * scale,
+              .horizontalPadding = Style::spaceSm * scale,
+              .glyphSize = Style::fontSizeBody * scale,
+              .enabled = !m_codecOptions.empty(),
+              .onSelectionChanged =
+                  [this](std::size_t index, std::string_view /*label*/) {
+                    if (m_service != nullptr && index < m_codecOptions.size()) {
+                      const auto& opt = m_codecOptions[index];
+                      if (!m_service->setAudioCodec(m_device.path, opt.codec, opt.quality)) {
+                        syncAudioSelection();
+                      }
+                      PanelManager::instance().refresh();
+                    }
+                  },
+          }),
+          scale
+      );
+      m_audioCodecRow = codecRow.get();
+      const bool showCodec = !m_codecOptions.empty();
+      m_audioCodecRow->setVisible(showCodec);
+      m_audioCodecRow->setParticipatesInLayout(showCodec);
+      bodyColumn->addChild(std::move(codecRow));
+    }
+
     if (m_device.paired) {
       bodyColumn->addChild(makeExpandableRowDetail(
           i18n::tr("control-center.bluetooth.auto-reconnect"),
@@ -294,17 +420,86 @@ public:
     if (m_signalValue != nullptr && m_signalValue->setText(percentText(signalPercentFromRssi(device.rssi)))) {
       changed = true;
     }
+    const std::uint64_t audioFailureCount = m_service != nullptr ? m_service->audioControlFailureCount() : 0;
+    const bool audioFailureChanged = audioFailureCount != m_lastAudioControlFailureCount;
+    m_lastAudioControlFailureCount = audioFailureCount;
+    const bool audioPropsChanged = device.activeAudioProfile != m_device.activeAudioProfile
+        || device.availableAudioCodecs != m_device.availableAudioCodecs
+        || device.activeAudioCodec != m_device.activeAudioCodec
+        || device.audioQuality != m_device.audioQuality
+        || device.audioDspDevice != m_device.audioDspDevice;
+    if (audioPropsChanged) {
+      m_device.activeAudioProfile = device.activeAudioProfile;
+      m_device.availableAudioCodecs = device.availableAudioCodecs;
+      m_device.activeAudioCodec = device.activeAudioCodec;
+      m_device.audioQuality = device.audioQuality;
+      m_device.audioDspDevice = device.audioDspDevice;
+
+      const std::string summary = bluetoothAudioSummaryText(m_device);
+      if (m_audioSummaryPill != nullptr) {
+        const bool showPill = !summary.empty();
+        m_audioSummaryPill->setVisible(showPill);
+        m_audioSummaryPill->setParticipatesInLayout(showPill);
+      }
+      if (m_audioSummaryGlyph != nullptr) {
+        m_audioSummaryGlyph->setGlyph(bluetoothAudioProfileGlyph(m_device.activeAudioProfile));
+      }
+      if (m_audioSummaryLabel != nullptr) {
+        m_audioSummaryLabel->setText(summary);
+      }
+      if (m_audioCodecSelect != nullptr && m_audioCodecRow != nullptr) {
+        m_codecOptions = bluetoothAudioCodecOptions(m_device);
+        const bool showCodec = !m_codecOptions.empty();
+        m_audioCodecRow->setVisible(showCodec);
+        m_audioCodecRow->setParticipatesInLayout(showCodec);
+        std::vector<std::string> codecLabels;
+        codecLabels.reserve(m_codecOptions.size());
+        for (const auto& opt : m_codecOptions) {
+          codecLabels.push_back(opt.label);
+        }
+        m_audioCodecSelect->setEnabled(showCodec);
+        m_audioCodecSelect->setOptions(std::move(codecLabels));
+      }
+    }
+    if (audioPropsChanged || audioFailureChanged) {
+      syncAudioSelection();
+      changed = true;
+    }
     m_device.batteryPercent = device.batteryPercent;
     m_device.rssi = device.rssi;
     return changed;
   }
 
 private:
+  void syncAudioSelection() {
+    if (m_audioModeSegmented != nullptr) {
+      if (const auto idx = activeAudioProfileIndex(m_device, m_profileOptions); idx.has_value()) {
+        m_audioModeSegmented->setSelectedIndexSilently(*idx);
+      }
+    }
+    if (m_audioCodecSelect != nullptr) {
+      if (const auto idx = activeAudioCodecIndex(m_device, m_codecOptions); idx.has_value()) {
+        m_audioCodecSelect->setSelectedIndexSilently(*idx);
+      } else {
+        m_audioCodecSelect->clearSelection();
+      }
+    }
+  }
+
   BluetoothDeviceInfo m_device;
   BluetoothService* m_service = nullptr;
+  std::uint64_t m_lastAudioControlFailureCount = 0;
   Spinner* m_connectingSpinner = nullptr;
   Label* m_batteryValue = nullptr;
   Label* m_signalValue = nullptr;
+  Flex* m_audioSummaryPill = nullptr;
+  Glyph* m_audioSummaryGlyph = nullptr;
+  Label* m_audioSummaryLabel = nullptr;
+  Segmented* m_audioModeSegmented = nullptr;
+  Flex* m_audioCodecRow = nullptr;
+  Select* m_audioCodecSelect = nullptr;
+  std::vector<BluetoothAudioProfileOption> m_profileOptions;
+  std::vector<BluetoothAudioCodecOption> m_codecOptions;
 };
 
 BluetoothTab::BluetoothTab(BluetoothService* service, BluetoothAgent* agent) : m_service(service), m_agent(agent) {}
@@ -728,6 +923,15 @@ std::string BluetoothTab::structureKey(const std::vector<BluetoothDeviceInfo>& d
     key += d.hasBattery ? '1' : '0';
     // Only Available rows carry the RSSI pill; paired devices gain RSSI as they advertise.
     key += d.hasRssi && available ? '1' : '0';
+    key.push_back(':');
+    const bool hasAudioControls = d.connected && !d.availableAudioProfiles.empty();
+    key += hasAudioControls ? '1' : '0';
+    if (hasAudioControls) {
+      for (const auto& p : d.availableAudioProfiles) {
+        key.push_back(',');
+        key += p;
+      }
+    }
     key.push_back('\n');
   }
   if (!inAvailable) {

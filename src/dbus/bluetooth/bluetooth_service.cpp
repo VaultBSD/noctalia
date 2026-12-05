@@ -30,6 +30,7 @@ namespace {
   constexpr auto kAdapterInterface = "org.bluez.Adapter1";
   constexpr auto kDeviceInterface = "org.bluez.Device1";
   constexpr auto kBatteryInterface = "org.bluez.Battery1";
+  constexpr auto kAudioInterface = "org.vaultbsd.bsdbluezd.Audio1";
   constexpr auto kObjectManagerInterface = "org.freedesktop.DBus.ObjectManager";
   constexpr auto kPropertiesInterface = "org.freedesktop.DBus.Properties";
 
@@ -259,6 +260,60 @@ namespace {
     }
   }
 
+  void clearAudioProps(BluetoothDeviceInfo& out) {
+    out.availableAudioProfiles.clear();
+    out.activeAudioProfile.clear();
+    out.availableAudioCodecs.clear();
+    out.activeAudioCodec.clear();
+    out.audioQuality.clear();
+    out.audioDspDevice.clear();
+    out.audioSampleRate = 0;
+    out.audioChannels = 0;
+  }
+
+  void mergeAudioProps(const InterfaceProps& props, BluetoothDeviceInfo& out) {
+    if (auto it = props.find("AvailableProfiles"); it != props.end()) {
+      if (auto v = variantGet<std::vector<std::string>>(it->second)) {
+        out.availableAudioProfiles = std::move(*v);
+      }
+    }
+    if (auto it = props.find("ActiveProfile"); it != props.end()) {
+      if (auto v = variantGet<std::string>(it->second)) {
+        out.activeAudioProfile = std::move(*v);
+      }
+    }
+    if (auto it = props.find("AvailableCodecs"); it != props.end()) {
+      if (auto v = variantGet<std::vector<std::string>>(it->second)) {
+        out.availableAudioCodecs = std::move(*v);
+      }
+    }
+    if (auto it = props.find("ActiveCodec"); it != props.end()) {
+      if (auto v = variantGet<std::string>(it->second)) {
+        out.activeAudioCodec = std::move(*v);
+      }
+    }
+    if (auto it = props.find("AudioQuality"); it != props.end()) {
+      if (auto v = variantGet<std::string>(it->second)) {
+        out.audioQuality = std::move(*v);
+      }
+    }
+    if (auto it = props.find("DspDevice"); it != props.end()) {
+      if (auto v = variantGet<std::string>(it->second)) {
+        out.audioDspDevice = std::move(*v);
+      }
+    }
+    if (auto it = props.find("SampleRate"); it != props.end()) {
+      if (auto v = variantGet<std::uint32_t>(it->second)) {
+        out.audioSampleRate = *v;
+      }
+    }
+    if (auto it = props.find("Channels"); it != props.end()) {
+      if (auto v = variantGet<std::uint8_t>(it->second)) {
+        out.audioChannels = *v;
+      }
+    }
+  }
+
 } // namespace
 
 struct BluezBluetoothImpl::Impl {
@@ -316,6 +371,17 @@ struct BluezBluetoothImpl::Impl {
       }
       ensureObjectProxy(path);
     }
+    if (auto it = interfaces.find(kAudioInterface); it != interfaces.end()) {
+      if (auto* dev = self.findDevice(path)) {
+        BluetoothDeviceInfo updated = *dev;
+        mergeAudioProps(it->second, updated);
+        if (updated != *dev) {
+          *dev = std::move(updated);
+          devicesDirty = true;
+        }
+      }
+      ensureObjectProxy(path);
+    }
     if (stateDirty) {
       self.emitState();
     }
@@ -346,6 +412,15 @@ struct BluezBluetoothImpl::Impl {
           dev->batteryPercent = 0;
           dev->batteryFromUPower = false;
           devicesDirty = true;
+        }
+      } else if (iface == kAudioInterface) {
+        if (auto* dev = self.findDevice(path)) {
+          BluetoothDeviceInfo updated = *dev;
+          clearAudioProps(updated);
+          if (updated != *dev) {
+            *dev = std::move(updated);
+            devicesDirty = true;
+          }
         }
       }
     }
@@ -408,6 +483,17 @@ struct BluezBluetoothImpl::Impl {
           self.emitDevices();
         }
       }
+      return;
+    }
+    if (interfaceName == kAudioInterface) {
+      if (auto* dev = self.findDevice(objectPath)) {
+        BluetoothDeviceInfo updated = *dev;
+        mergeAudioProps(changed, updated);
+        if (updated != *dev) {
+          *dev = std::move(updated);
+          self.emitDevices();
+        }
+      }
     }
   }
 
@@ -449,6 +535,11 @@ struct BluezBluetoothImpl::Impl {
         if (auto battIt = interfaces.find(kBatteryInterface); battIt != interfaces.end()) {
           if (auto* dev = self.findDevice(path)) {
             mergeBatteryProps(battIt->second, *dev);
+          }
+        }
+        if (auto audioIt = interfaces.find(kAudioInterface); audioIt != interfaces.end()) {
+          if (auto* dev = self.findDevice(path)) {
+            mergeAudioProps(audioIt->second, *dev);
           }
         }
       }
@@ -868,6 +959,60 @@ void BluezBluetoothImpl::forget(const std::string& devicePath) {
   } catch (const sdbus::Error& e) {
     kLog.warn("RemoveDevice dispatch failed {}: {}", devicePath, e.what());
     m_localDeviceRequests.erase(devicePath);
+  }
+}
+
+bool BluezBluetoothImpl::setAudioProfile(const std::string& devicePath, const std::string& profile) {
+  if (profile.empty() || findDevice(devicePath) == nullptr) {
+    return false;
+  }
+  auto* proxy = m_impl->deviceProxy(devicePath);
+  if (proxy == nullptr) {
+    return false;
+  }
+  try {
+    proxy->callMethodAsync("SetProfile")
+        .onInterface(kAudioInterface)
+        .withArguments(profile)
+        .uponReplyInvoke([this, devicePath, profile](std::optional<sdbus::Error> err) {
+          if (err.has_value()) {
+            kLog.warn("Audio1.SetProfile({}, {}) failed: {}", devicePath, profile, err->what());
+            ++m_audioControlFailureCount;
+            emitDevices();
+          }
+        });
+    return true;
+  } catch (const sdbus::Error& e) {
+    kLog.warn("Audio1.SetProfile dispatch failed {}: {}", devicePath, e.what());
+    return false;
+  }
+}
+
+bool BluezBluetoothImpl::setAudioCodec(
+    const std::string& devicePath, const std::string& codec, const std::string& quality
+) {
+  if (codec.empty() || findDevice(devicePath) == nullptr) {
+    return false;
+  }
+  auto* proxy = m_impl->deviceProxy(devicePath);
+  if (proxy == nullptr) {
+    return false;
+  }
+  try {
+    proxy->callMethodAsync("SetCodec")
+        .onInterface(kAudioInterface)
+        .withArguments(codec, quality)
+        .uponReplyInvoke([this, devicePath, codec, quality](std::optional<sdbus::Error> err) {
+          if (err.has_value()) {
+            kLog.warn("Audio1.SetCodec({}, {}, {}) failed: {}", devicePath, codec, quality, err->what());
+            ++m_audioControlFailureCount;
+            emitDevices();
+          }
+        });
+    return true;
+  } catch (const sdbus::Error& e) {
+    kLog.warn("Audio1.SetCodec dispatch failed {}: {}", devicePath, e.what());
+    return false;
   }
 }
 

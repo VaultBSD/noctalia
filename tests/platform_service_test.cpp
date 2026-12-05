@@ -186,7 +186,7 @@ int main() {
   static_assert(PipeWireService::kSupported);
   static_assert(noctalia::platform::AudioServiceBackend<NOCTALIA_AUDIO_SERVICE_IMPL>);
   static_assert(noctalia::platform::SoundOutputBackend<NOCTALIA_SOUND_OUTPUT_IMPL>);
-  static_assert(!BluetoothService::kSupported);
+  static_assert(BluetoothService::kSupported);
   static_assert(PowerProfilesService::kSupported);
   static_assert(PowerProfilesService::kChargeLimitSupported);
   static_assert(!LogindService::kSupported);

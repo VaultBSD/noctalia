@@ -1,3 +1,4 @@
+#include "platform/freebsd/freebsd_network_factory.h"
 #include "platform/freebsd/freebsd_network_service.h"
 #include "tests/test_check.h"
 
@@ -6,6 +7,8 @@
 #include <cerrno>
 #include <cstdint>
 #include <fcntl.h>
+#include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <unistd.h>
@@ -467,6 +470,151 @@ namespace {
     TEST_CHECK(ifaceUpCalls.back().second);
   }
 
+  class TempRcDir {
+  public:
+    TempRcDir() {
+      m_dir = std::filesystem::temp_directory_path() / ("noctalia-freebsd-rc-test-" + std::to_string(::getpid()));
+      std::error_code ec;
+      std::filesystem::remove_all(m_dir, ec);
+      std::filesystem::create_directories(m_dir);
+    }
+
+    ~TempRcDir() {
+      std::error_code ec;
+      std::filesystem::remove_all(m_dir, ec);
+    }
+
+    TempRcDir(const TempRcDir&) = delete;
+    TempRcDir& operator=(const TempRcDir&) = delete;
+
+    const std::filesystem::path& dir() const noexcept { return m_dir; }
+
+  private:
+    std::filesystem::path m_dir;
+  };
+
+  void writeRcFile(const std::filesystem::path& path, std::string_view content) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream out(path, std::ios::out | std::ios::trunc | std::ios::binary);
+    TEST_CHECK(out.is_open());
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    TEST_CHECK(out.good());
+  }
+
+  void testParseRcConfServiceEnabled() {
+    using freebsd_network_factory::parseRcConfServiceEnabled;
+
+    // Truthy values: double quotes, single quotes, unquoted, case-insensitive.
+    TEST_CHECK(parseRcConfServiceEnabled("bsdnmd_enable=\"YES\"\n", "bsdnmd_enable") == std::optional<bool>(true));
+    TEST_CHECK(parseRcConfServiceEnabled("bsdnmd_enable='yes'\n", "bsdnmd_enable") == std::optional<bool>(true));
+    TEST_CHECK(parseRcConfServiceEnabled("bsdnmd_enable=true\n", "bsdnmd_enable") == std::optional<bool>(true));
+    TEST_CHECK(parseRcConfServiceEnabled("bsdnmd_enable=on\n", "bsdnmd_enable") == std::optional<bool>(true));
+    TEST_CHECK(parseRcConfServiceEnabled("bsdnmd_enable=1\n", "bsdnmd_enable") == std::optional<bool>(true));
+    TEST_CHECK(parseRcConfServiceEnabled("bsdnmd_enable=\"TrUe\"\n", "bsdnmd_enable") == std::optional<bool>(true));
+
+    // Falsy values.
+    TEST_CHECK(parseRcConfServiceEnabled("bsdnmd_enable=\"NO\"\n", "bsdnmd_enable") == std::optional<bool>(false));
+    TEST_CHECK(parseRcConfServiceEnabled("bsdnmd_enable='false'\n", "bsdnmd_enable") == std::optional<bool>(false));
+    TEST_CHECK(parseRcConfServiceEnabled("bsdnmd_enable=off\n", "bsdnmd_enable") == std::optional<bool>(false));
+    TEST_CHECK(parseRcConfServiceEnabled("bsdnmd_enable=0\n", "bsdnmd_enable") == std::optional<bool>(false));
+
+    // Inline comments and leading whitespace / CRLF.
+    TEST_CHECK(
+        parseRcConfServiceEnabled("  \tbsdnmd_enable=\"YES\" # enable bsdnmd\r\n", "bsdnmd_enable")
+        == std::optional<bool>(true)
+    );
+    TEST_CHECK(
+        parseRcConfServiceEnabled("bsdnmd_enable='NO'#disabled\n", "bsdnmd_enable") == std::optional<bool>(false)
+    );
+
+    // Commented-out lines ignored.
+    TEST_CHECK(!parseRcConfServiceEnabled("# bsdnmd_enable=\"YES\"\n", "bsdnmd_enable").has_value());
+    TEST_CHECK(!parseRcConfServiceEnabled("  #bsdnmd_enable=\"YES\"\n", "bsdnmd_enable").has_value());
+
+    // Last valid assignment wins.
+    TEST_CHECK(
+        parseRcConfServiceEnabled("bsdnmd_enable=\"YES\"\nbsdnmd_enable=\"NO\"\n", "bsdnmd_enable")
+        == std::optional<bool>(false)
+    );
+    TEST_CHECK(
+        parseRcConfServiceEnabled("bsdnmd_enable=\"NO\"\nbsdnmd_enable=\"YES\"\n", "bsdnmd_enable")
+        == std::optional<bool>(true)
+    );
+
+    // Unrelated prefix/suffix variables ignored.
+    TEST_CHECK(!parseRcConfServiceEnabled("my_bsdnmd_enable=\"YES\"\nbsdnmd_enable_extra=\"YES\"\n", "bsdnmd_enable")
+                    .has_value());
+
+    // Invalid values ignored cleanly and do not overwrite a prior valid assignment.
+    TEST_CHECK(!parseRcConfServiceEnabled("bsdnmd_enable=\"maybe\"\n", "bsdnmd_enable").has_value());
+    TEST_CHECK(
+        parseRcConfServiceEnabled("bsdnmd_enable=\"YES\"\nbsdnmd_enable=\"maybe\"\n", "bsdnmd_enable")
+        == std::optional<bool>(true)
+    );
+    TEST_CHECK(
+        parseRcConfServiceEnabled("bsdnmd_enable=\"NO\"\nbsdnmd_enable=\"bogus\"\n", "bsdnmd_enable")
+        == std::optional<bool>(false)
+    );
+  }
+
+  void testIsBsdnmdRcEnabled() {
+    using freebsd_network_factory::isBsdnmdRcEnabled;
+
+    TempRcDir temp;
+    const auto rcConf = temp.dir() / "etc/rc.conf";
+    const auto rcConfLocal = temp.dir() / "etc/rc.conf.local";
+    const auto rcConfD = temp.dir() / "etc/rc.conf.d/bsdnmd";
+    const auto localRcConfD = temp.dir() / "usr/local/etc/rc.conf.d/bsdnmd";
+
+    // Missing files return false.
+    TEST_CHECK(!isBsdnmdRcEnabled({rcConf, rcConfLocal, rcConfD, localRcConfD}));
+
+    // Directories are non-regular and ignored cleanly.
+    std::filesystem::create_directories(temp.dir() / "subdir");
+    TEST_CHECK(!isBsdnmdRcEnabled({temp.dir() / "subdir"}));
+
+    // Precedence override across multiple rc files.
+    writeRcFile(rcConf, "hostname=\"bsdbox\"\nbsdnmd_enable=\"YES\"\n");
+    TEST_CHECK(isBsdnmdRcEnabled({rcConf, rcConfLocal, rcConfD, localRcConfD}));
+
+    writeRcFile(rcConfLocal, "bsdnmd_enable=\"NO\"\n");
+    TEST_CHECK(!isBsdnmdRcEnabled({rcConf, rcConfLocal, rcConfD, localRcConfD}));
+
+    writeRcFile(rcConfD, "bsdnmd_enable=\"YES\"\n");
+    TEST_CHECK(isBsdnmdRcEnabled({rcConf, rcConfLocal, rcConfD, localRcConfD}));
+
+    // File without bsdnmd_enable preserves prior decision.
+    writeRcFile(localRcConfD, "# unrelated comment\nbsdnmd_flags=\"-v\"\n");
+    TEST_CHECK(isBsdnmdRcEnabled({rcConf, rcConfLocal, rcConfD, localRcConfD}));
+  }
+
+  void testSelectBackend() {
+    using freebsd_network_factory::BackendChoice;
+    using freebsd_network_factory::selectBackend;
+
+    // Without system bus, always Native regardless of flags.
+    TEST_CHECK(selectBackend(false, false, false, false) == BackendChoice::Native);
+    TEST_CHECK(selectBackend(false, true, false, false) == BackendChoice::Native);
+    TEST_CHECK(selectBackend(false, false, true, false) == BackendChoice::Native);
+    TEST_CHECK(selectBackend(false, false, false, true) == BackendChoice::Native);
+    TEST_CHECK(selectBackend(false, true, true, true) == BackendChoice::Native);
+
+    // nmOwned beats wpaOwned and Native.
+    TEST_CHECK(selectBackend(true, true, false, false) == BackendChoice::NetworkManager);
+    TEST_CHECK(selectBackend(true, true, false, true) == BackendChoice::NetworkManager);
+
+    // bsdnmdEnabled beats wpaOwned and Native.
+    TEST_CHECK(selectBackend(true, false, true, false) == BackendChoice::NetworkManager);
+    TEST_CHECK(selectBackend(true, false, true, true) == BackendChoice::NetworkManager);
+    TEST_CHECK(selectBackend(true, true, true, true) == BackendChoice::NetworkManager);
+
+    // wpaOwned beats Native when neither nmOwned nor bsdnmdEnabled.
+    TEST_CHECK(selectBackend(true, false, false, true) == BackendChoice::WpaSupplicant);
+
+    // Neither NM nor wpa_supplicant -> Native.
+    TEST_CHECK(selectBackend(true, false, false, false) == BackendChoice::Native);
+  }
+
 } // namespace
 
 int main() {
@@ -478,5 +626,8 @@ int main() {
   testMergeAccessPoints();
   testBuildNetworkState();
   testFreebsdNetworkServiceMockOps();
+  testParseRcConfServiceEnabled();
+  testIsBsdnmdRcEnabled();
+  testSelectBackend();
   return 0;
 }

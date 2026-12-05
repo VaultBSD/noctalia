@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 enum class BluetoothDeviceKind : std::uint8_t {
   Unknown,
@@ -34,6 +35,15 @@ struct BluetoothDeviceInfo {
   std::uint8_t batteryPercent = 0;
   // Set when batteryPercent came from UPower instead of BlueZ's Battery1.
   bool batteryFromUPower = false;
+  // org.vaultbsd.bsdbluezd.Audio1 properties (FreeBSD bsdbluezd).
+  std::vector<std::string> availableAudioProfiles;
+  std::string activeAudioProfile;
+  std::vector<std::string> availableAudioCodecs;
+  std::string activeAudioCodec;
+  std::string audioQuality;
+  std::string audioDspDevice;
+  std::uint32_t audioSampleRate = 0;
+  std::uint8_t audioChannels = 0;
 
   bool operator==(const BluetoothDeviceInfo&) const = default;
 };

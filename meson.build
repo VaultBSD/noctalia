@@ -486,6 +486,7 @@ _noctalia_sources = files(
   'src/config/cli.cpp',
   'src/dbus/accounts/accounts_service.cpp',
   'src/dbus/bluetooth/bluetooth_agent.cpp',
+  'src/dbus/bluetooth/bluetooth_audio_options.cpp',
   'src/dbus/bluetooth/bluetooth_service.cpp',
   'src/dbus/bluetooth/bluetooth_uuid_names.cpp',
   'src/dbus/idle/screensaver_service.cpp',
@@ -1256,6 +1257,7 @@ if build_tests
     'battery_health',
     'battery_hook_state',
     'battery_warning_threshold',
+    'bluetooth_audio_options',
     'bluetooth_uuid_names',
     'button_layout',
     'caldav_client',
@@ -1435,6 +1437,8 @@ if build_tests
         test_args = [meson.project_source_root() / 'assets' / 'translations']
       elif test_name == 'settings_search'
         test_args = [meson.project_source_root() / 'assets']
+      elif test_name == 'bluetooth_audio_options'
+        test_args = [meson.project_source_root() / 'assets']
       endif
       test(test_name, test_exe, args: test_args)
       if test_name == 'plugin_recommendations' and git_program.found()
@@ -1596,6 +1600,23 @@ if build_tests
         'sh', bluetooth_property_integration_exe.full_path(),
       ],
       depends: bluetooth_property_integration_exe,
+    )
+  endif
+
+  bluetooth_audio_integration_exe = executable('bluetooth_audio_integration_test',
+    sources: files('tests/bluetooth_audio_integration_test.cpp'),
+    dependencies: noctalia_core_dep,
+    override_options: ['b_ndebug=false'],
+  )
+  if dbus_run_session.found()
+    test('bluetooth_audio_integration',
+      dbus_run_session,
+      args: [
+        '--', 'sh', '-c',
+        'export DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"; exec "$1"',
+        'sh', bluetooth_audio_integration_exe.full_path(),
+      ],
+      depends: bluetooth_audio_integration_exe,
     )
   endif
 

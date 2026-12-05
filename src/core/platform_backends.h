@@ -17,7 +17,7 @@
 #endif
 
 #ifndef NOCTALIA_BLUETOOTH_IMPL
-#define NOCTALIA_BLUETOOTH_IMPL FreebsdBluetoothStubImpl
+#define NOCTALIA_BLUETOOTH_IMPL BluezBluetoothImpl
 #endif
 
 #ifndef NOCTALIA_POWER_PROFILES_IMPL

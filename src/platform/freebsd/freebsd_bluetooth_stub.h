@@ -40,6 +40,11 @@ public:
   bool pair(const std::string& /*devicePath*/) { return false; }
   void setTrusted(const std::string& /*devicePath*/, bool /*trusted*/) {}
   void forget(const std::string& /*devicePath*/) {}
+  bool setAudioProfile(const std::string& /*devicePath*/, const std::string& /*profile*/) { return false; }
+  bool setAudioCodec(const std::string& /*devicePath*/, const std::string& /*codec*/, const std::string& /*quality*/) {
+    return false;
+  }
+  std::uint64_t audioControlFailureCount() const noexcept { return 0; }
 
   void refreshBatteryFromUPower() {}
 

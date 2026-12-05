@@ -1,3 +1,5 @@
+#include "config/config_service.h"
+#include "ipc/ipc_service.h"
 #include "platform/freebsd/freebsd_oss_audio_impl.h"
 #include "platform/freebsd/freebsd_oss_sound_output.h"
 #include "tests/test_check.h"
@@ -242,6 +244,519 @@ namespace {
     TEST_CHECK(playedPcm[3] == -32767);
   }
 
+  void testParsePulseAudioState() {
+    TEST_CHECK(!freebsd_oss::parsePulseAudioState("not-json", "[]", "[]", "[]").has_value());
+    TEST_CHECK(!freebsd_oss::parsePulseAudioState("{}", "{}", "[]", "[]").has_value());
+
+    constexpr std::string_view kInfoJson = R"JSON({
+      "default_sink_name": "bsdbluez_headset",
+      "default_source_name": "bsdbluez_headset_mic"
+    })JSON";
+    constexpr std::string_view kSinksJson = R"JSON([
+      {
+        "index": 3,
+        "name": "oss_output.dsp3",
+        "description": "3 - Realtek ALC294 (Internal Analog)",
+        "mute": false,
+        "channel_map": "front-left,front-right",
+        "volume": {
+          "front-left": {"value": 32768},
+          "front-right": {"value": 32768}
+        },
+        "properties": {"device.icon_name": "audio-card"}
+      },
+      {
+        "index": 11,
+        "name": "bsdbluez_headset",
+        "description": "AirPods Pro 2",
+        "mute": false,
+        "channel_map": "mono",
+        "volume": {"mono": {"value": 65536}},
+        "properties": {"device.icon_name": "audio-headset"}
+      }
+    ])JSON";
+    constexpr std::string_view kSourcesJson = R"JSON([
+      {
+        "index": 4,
+        "name": "oss_output.dsp3.monitor",
+        "description": "Monitor of Internal Analog",
+        "mute": false,
+        "channel_map": "front-left,front-right",
+        "volume": {"front-left": {"value": 65536}, "front-right": {"value": 65536}},
+        "properties": {"device.class": "monitor", "device.icon_name": "audio-input-microphone"}
+      },
+      {
+        "index": 3,
+        "name": "oss_input.dsp3",
+        "description": "3 - Realtek ALC294 (Internal Analog)",
+        "mute": false,
+        "channel_map": "front-left,front-right",
+        "volume": {"front-left": {"value": 49152}, "front-right": {"value": 49152}},
+        "properties": {"device.icon_name": "audio-input-microphone"}
+      },
+      {
+        "index": 18,
+        "name": "bsdbluez_headset_mic",
+        "description": "AirPods Pro 2",
+        "mute": true,
+        "channel_map": "mono",
+        "volume": {"mono": {"value": 65536}},
+        "properties": {"device.icon_name": "audio-headset"}
+      }
+    ])JSON";
+    constexpr std::string_view kInputsJson = R"JSON([
+      {
+        "index": 7,
+        "sink": 3,
+        "mute": false,
+        "channel_map": "front-left,front-right",
+        "volume": {"front-left": {"value": 65536}, "front-right": {"value": 65536}},
+        "properties": {
+          "media.name": "Music Stream",
+          "application.name": "Firefox",
+          "application.process.binary": "firefox",
+          "application.icon_name": "firefox"
+        }
+      }
+    ])JSON";
+
+    const auto parsed = freebsd_oss::parsePulseAudioState(kInfoJson, kSinksJson, kSourcesJson, kInputsJson);
+    TEST_CHECK(parsed.has_value());
+    TEST_CHECK(parsed->sinks.size() == 2U);
+    TEST_CHECK(parsed->sources.size() == 2U); // monitor source excluded
+    TEST_CHECK(parsed->programOutputs.size() == 1U);
+    TEST_CHECK(parsed->defaultSinkId == freebsd_oss::kPulseSinkIdBase + 11U);
+    TEST_CHECK(parsed->defaultSourceId == freebsd_oss::kPulseSourceIdBase + 18U);
+    TEST_CHECK(parsed->sinks[1].description == "AirPods Pro 2");
+    TEST_CHECK(parsed->sinks[1].iconName == "audio-headset");
+    TEST_CHECK(parsed->sinks[1].isDefault);
+    TEST_NEAR(parsed->sinks[0].volume, 0.5F, 0.001F);
+    TEST_CHECK(parsed->sources[1].description == "AirPods Pro 2");
+    TEST_CHECK(parsed->sources[1].muted);
+    TEST_CHECK(parsed->sources[1].isDefault);
+    TEST_CHECK(parsed->programOutputs[0].id == freebsd_oss::kPulseStreamIdBase + 7U);
+    TEST_CHECK(parsed->programOutputs[0].routeSinkId == freebsd_oss::kPulseSinkIdBase + 3U);
+    TEST_CHECK(parsed->programOutputs[0].routePinned);
+    TEST_CHECK(parsed->programOutputs[0].applicationBinary == "firefox");
+  }
+
+  void testPulseAudioHybridRoutingAndFallback() {
+    bool pulseAvailable = true;
+    std::string defaultSinkName = "oss_output.dsp3";
+    std::string defaultSourceName = "oss_input.dsp3";
+    float btSinkVol = 1.0F;
+    bool btSinkMuted = false;
+    float btSourceVol = 1.0F;
+    bool btSourceMuted = false;
+    float streamVol = 1.0F;
+    bool streamMuted = false;
+    std::uint32_t streamSinkIdx = 3U;
+
+    OssProbeResult hw;
+    hw.defaultUnit = 3;
+    hw.devices = {
+        makeDev(3, "pcm3", "Realtek ALC294 (Internal Analog)", true, true, 0.80F, false, 0.50F, false),
+    };
+
+    FreebsdOssAudioOps ops{
+        .probe = [&hw] { return hw; },
+        .setPlayVolume = [](int, float) { return true; },
+        .setPlayMuted = [](int, bool) { return true; },
+        .setRecVolume = [](int, float) { return true; },
+        .setRecMuted = [](int, bool) { return true; },
+        .setDefaultUnit = [](int) { return true; },
+        .probePulse = [&] -> std::optional<AudioState> {
+          if (!pulseAvailable) {
+            return std::nullopt;
+          }
+          AudioState st;
+          AudioNode spk{
+              .id = freebsd_oss::kPulseSinkIdBase + 3U,
+              .name = "oss_output.dsp3",
+              .description = "Internal Speakers",
+              .mediaClass = "Audio/Sink",
+              .volume = 0.8F,
+              .channelCount = 2U,
+              .isDefault = (defaultSinkName == "oss_output.dsp3"),
+          };
+          AudioNode bt{
+              .id = freebsd_oss::kPulseSinkIdBase + 11U,
+              .name = "bsdbluez_headset",
+              .description = "AirPods Pro 2",
+              .iconName = "audio-headset",
+              .mediaClass = "Audio/Sink",
+              .volume = btSinkVol,
+              .muted = btSinkMuted,
+              .channelCount = 1U,
+              .isDefault = (defaultSinkName == "bsdbluez_headset"),
+          };
+          st.defaultSinkId = (defaultSinkName == "bsdbluez_headset") ? bt.id : spk.id;
+          st.sinks = {spk, bt};
+
+          AudioNode mic{
+              .id = freebsd_oss::kPulseSourceIdBase + 3U,
+              .name = "oss_input.dsp3",
+              .description = "Internal Mic",
+              .mediaClass = "Audio/Source",
+              .volume = 0.5F,
+              .channelCount = 2U,
+              .isDefault = (defaultSourceName == "oss_input.dsp3"),
+          };
+          AudioNode btMic{
+              .id = freebsd_oss::kPulseSourceIdBase + 18U,
+              .name = "bsdbluez_headset_mic",
+              .description = "AirPods Pro 2",
+              .iconName = "audio-headset",
+              .mediaClass = "Audio/Source",
+              .volume = btSourceVol,
+              .muted = btSourceMuted,
+              .channelCount = 1U,
+              .isDefault = (defaultSourceName == "bsdbluez_headset_mic"),
+          };
+          st.defaultSourceId = (defaultSourceName == "bsdbluez_headset_mic") ? btMic.id : mic.id;
+          st.sources = {mic, btMic};
+
+          AudioNode firefox{
+              .id = freebsd_oss::kPulseStreamIdBase + 4U,
+              .name = "firefox",
+              .description = "Video",
+              .mediaClass = "Stream/Output/Audio",
+              .routePinned = (streamSinkIdx != 3U && defaultSinkName == "oss_output.dsp3")
+                  || (streamSinkIdx != 11U && defaultSinkName == "bsdbluez_headset"),
+              .routeSinkId = freebsd_oss::kPulseSinkIdBase + streamSinkIdx,
+              .volume = streamVol,
+              .muted = streamMuted,
+              .channelCount = 2U,
+          };
+          st.programOutputs = {firefox};
+          return st;
+        },
+        .setPulseSinkVolume =
+            [&](std::uint32_t idx, std::string_view, float vol) {
+              if (idx == 11U) {
+                btSinkVol = vol;
+              }
+              return true;
+            },
+        .setPulseSinkMuted =
+            [&](std::uint32_t idx, std::string_view, bool muted) {
+              if (idx == 11U) {
+                btSinkMuted = muted;
+              }
+              return true;
+            },
+        .setPulseDefaultSink =
+            [&](std::uint32_t, std::string_view name) {
+              defaultSinkName = std::string(name);
+              return true;
+            },
+        .setPulseSourceVolume =
+            [&](std::uint32_t idx, std::string_view, float vol) {
+              if (idx == 18U) {
+                btSourceVol = vol;
+              }
+              return true;
+            },
+        .setPulseSourceMuted =
+            [&](std::uint32_t idx, std::string_view, bool muted) {
+              if (idx == 18U) {
+                btSourceMuted = muted;
+              }
+              return true;
+            },
+        .setPulseDefaultSource =
+            [&](std::uint32_t, std::string_view name) {
+              defaultSourceName = std::string(name);
+              return true;
+            },
+        .setPulseStreamVolume =
+            [&](std::uint32_t, float vol) {
+              streamVol = vol;
+              return true;
+            },
+        .setPulseStreamMuted =
+            [&](std::uint32_t, bool muted) {
+              streamMuted = muted;
+              return true;
+            },
+        .movePulseStream =
+            [&](std::uint32_t, std::uint32_t sinkIdx, std::string_view) {
+              streamSinkIdx = sinkIdx;
+              return true;
+            },
+    };
+
+    FreebsdOssAudioImpl audio(ops);
+    TEST_CHECK(audio.defaultSink() != nullptr && audio.defaultSink()->name == "oss_output.dsp3");
+
+    // Switch default sink and source to AirPods Pro 2.
+    audio.setDefaultSink(freebsd_oss::kPulseSinkIdBase + 11U);
+    audio.setDefaultSource(freebsd_oss::kPulseSourceIdBase + 18U);
+    TEST_CHECK(audio.defaultSink()->description == "AirPods Pro 2");
+    TEST_CHECK(audio.defaultSource()->description == "AirPods Pro 2");
+
+    // Control volume/mute on AirPods sink/source and Firefox stream, and route stream.
+    audio.setVolume(0.65F);
+    audio.setMuted(true);
+    audio.setMicVolume(0.70F);
+    audio.setMicMuted(true);
+    TEST_NEAR(btSinkVol, 0.65F, 0.001F);
+    TEST_CHECK(btSinkMuted);
+    TEST_NEAR(btSourceVol, 0.70F, 0.001F);
+    TEST_CHECK(btSourceMuted);
+
+    audio.setProgramOutputVolume(freebsd_oss::kPulseStreamIdBase + 4U, 0.45F);
+    audio.setProgramOutputMuted(freebsd_oss::kPulseStreamIdBase + 4U, true);
+    audio.moveProgramOutput(freebsd_oss::kPulseStreamIdBase + 4U, 0U);
+    TEST_NEAR(streamVol, 0.45F, 0.001F);
+    TEST_CHECK(streamMuted);
+    TEST_CHECK(streamSinkIdx == 11U);
+
+    // Fallback cleanly to libmixer(3) OSS state when PulseAudio becomes unavailable.
+    pulseAvailable = false;
+    audio.setSinkMuted(freebsd_oss::kPulseSinkIdBase + 11U, false);
+    // Simulate poll interval elapsing by calling setDefaultSource fallback or checking probePulse=false on next
+    // connect.
+    FreebsdOssAudioImpl fallbackAudio(ops);
+    TEST_CHECK(fallbackAudio.defaultSink() != nullptr);
+    TEST_CHECK(fallbackAudio.defaultSink()->id == freebsd_oss::kSinkIdBase + 3U);
+  }
+
+  void testIsRelevantPulseSubscribeLine() {
+    // Audio-relevant PulseAudio subscribe events.
+    TEST_CHECK(freebsd_oss::isRelevantPulseSubscribeLine("Event 'change' on sink #10"));
+    TEST_CHECK(freebsd_oss::isRelevantPulseSubscribeLine("Event 'new' on sink #0"));
+    TEST_CHECK(freebsd_oss::isRelevantPulseSubscribeLine("Event 'remove' on source #3"));
+    TEST_CHECK(freebsd_oss::isRelevantPulseSubscribeLine("Event 'change' on source #18\r"));
+    TEST_CHECK(freebsd_oss::isRelevantPulseSubscribeLine("Event 'new' on sink-input #7"));
+    TEST_CHECK(freebsd_oss::isRelevantPulseSubscribeLine("Event 'change' on source-output #2"));
+    TEST_CHECK(freebsd_oss::isRelevantPulseSubscribeLine("Event 'change' on server #4294967295"));
+    TEST_CHECK(freebsd_oss::isRelevantPulseSubscribeLine("Event 'change' on server"));
+    TEST_CHECK(freebsd_oss::isRelevantPulseSubscribeLine("Event 'change' on card #1"));
+
+    // Non-audio-relevant, empty, partial, or garbage lines.
+    TEST_CHECK(!freebsd_oss::isRelevantPulseSubscribeLine("Event 'new' on client #62"));
+    TEST_CHECK(!freebsd_oss::isRelevantPulseSubscribeLine("Event 'change' on client #62"));
+    TEST_CHECK(!freebsd_oss::isRelevantPulseSubscribeLine("Event 'remove' on client #62"));
+    TEST_CHECK(!freebsd_oss::isRelevantPulseSubscribeLine("Event 'new' on module #4"));
+    TEST_CHECK(!freebsd_oss::isRelevantPulseSubscribeLine("Event 'remove' on module #4"));
+    TEST_CHECK(!freebsd_oss::isRelevantPulseSubscribeLine("Event 'new' on sample-cache #0"));
+    TEST_CHECK(!freebsd_oss::isRelevantPulseSubscribeLine(""));
+    TEST_CHECK(!freebsd_oss::isRelevantPulseSubscribeLine("   \r"));
+    TEST_CHECK(!freebsd_oss::isRelevantPulseSubscribeLine("Event 'change' on "));
+    TEST_CHECK(!freebsd_oss::isRelevantPulseSubscribeLine("Event 'change' on sin"));
+    TEST_CHECK(!freebsd_oss::isRelevantPulseSubscribeLine("Event 'change' on sink#10"));
+    TEST_CHECK(!freebsd_oss::isRelevantPulseSubscribeLine("Event 'change' on sink-output #1"));
+    TEST_CHECK(!freebsd_oss::isRelevantPulseSubscribeLine("Got SIGINT, exiting."));
+    TEST_CHECK(!freebsd_oss::isRelevantPulseSubscribeLine("garbage on sink #1"));
+  }
+
+  void testConsumePulseSubscribeChunk() {
+    std::string buf;
+    // Client-only events never trigger refresh and leave buffer empty.
+    TEST_CHECK(!freebsd_oss::consumePulseSubscribeChunk(
+        buf, "Event 'new' on client #73\nEvent 'change' on client #73\nEvent 'remove' on client #73\n"
+    ));
+    TEST_CHECK(buf.empty());
+
+    // Partial line split across reads triggers only when complete relevant line arrives.
+    TEST_CHECK(!freebsd_oss::consumePulseSubscribeChunk(buf, "Event 'change' on si"));
+    TEST_CHECK(!buf.empty());
+    TEST_CHECK(freebsd_oss::consumePulseSubscribeChunk(buf, "nk #3\nEvent 'new' on client #74\n"));
+    TEST_CHECK(buf.empty());
+
+    // Buffer stays bounded at 16 KB on huge lines without newline, and still parses subsequent events.
+    const std::string hugeGarbage(17000U, 'x');
+    TEST_CHECK(!freebsd_oss::consumePulseSubscribeChunk(buf, hugeGarbage));
+    TEST_CHECK(buf.size() <= 16384U);
+    TEST_CHECK(freebsd_oss::consumePulseSubscribeChunk(buf, "\nEvent 'change' on source #18\n"));
+    TEST_CHECK(buf.empty());
+  }
+
+  void testVolumePreviewCallbacksMatchPipeWire() {
+    OssProbeResult hw;
+    hw.defaultUnit = 3;
+    hw.devices = {
+        makeDev(3, "pcm3", "Internal", true, true, 0.50F, false, 0.40F, false),
+        makeDev(4, "pcm4", "Headphones", true, false, 0.80F, false, 0.00F, false),
+    };
+
+    FreebsdOssAudioOps ops{
+        .probe = [&hw] { return hw; },
+        .setPlayVolume =
+            [&hw](int unit, float volume) {
+              for (auto& d : hw.devices) {
+                if (d.unit == unit) {
+                  d.playVolume = volume;
+                  return true;
+                }
+              }
+              return false;
+            },
+        .setPlayMuted =
+            [&hw](int unit, bool muted) {
+              for (auto& d : hw.devices) {
+                if (d.unit == unit) {
+                  d.playMuted = muted;
+                  return true;
+                }
+              }
+              return false;
+            },
+        .setRecVolume =
+            [&hw](int unit, float volume) {
+              for (auto& d : hw.devices) {
+                if (d.unit == unit) {
+                  d.recVolume = volume;
+                  return true;
+                }
+              }
+              return false;
+            },
+        .setRecMuted =
+            [&hw](int unit, bool muted) {
+              for (auto& d : hw.devices) {
+                if (d.unit == unit) {
+                  d.recMuted = muted;
+                  return true;
+                }
+              }
+              return false;
+            },
+    };
+
+    FreebsdOssAudioImpl audio(ops);
+    struct PreviewEvent {
+      bool isInput = false;
+      std::uint32_t id = 0;
+      float volume = 0.0F;
+      bool muted = false;
+    };
+    std::vector<PreviewEvent> previews;
+    audio.setVolumePreviewCallback([&](bool isInput, std::uint32_t id, float volume, bool muted) {
+      previews.push_back({isInput, id, volume, muted});
+    });
+
+    // setVolume emits preview even when value repeats (matches PipeWireAudioImpl::setVolume).
+    audio.setVolume(0.55F);
+    audio.setVolume(0.55F);
+    TEST_CHECK(previews.size() == 2U);
+    TEST_CHECK(!previews[0].isInput && previews[0].id == 103U && !previews[0].muted);
+    TEST_NEAR(previews[0].volume, 0.55F, 0.001F);
+
+    // setMuted emits preview with updated mute state and sink volume.
+    audio.setMuted(true);
+    TEST_CHECK(previews.size() == 3U);
+    TEST_CHECK(!previews[2].isInput && previews[2].id == 103U && previews[2].muted);
+    TEST_NEAR(previews[2].volume, 0.55F, 0.001F);
+
+    // Non-default sink controls do not emit default OSD previews; default sink controls do.
+    audio.setSinkVolume(104U, 0.70F);
+    audio.setSinkMuted(104U, true);
+    TEST_CHECK(previews.size() == 3U);
+
+    audio.setSinkVolume(103U, 0.65F);
+    audio.setSinkMuted(103U, false);
+    TEST_CHECK(previews.size() == 5U);
+    TEST_CHECK(!previews[4].muted);
+
+    // Mic controls emit input previews.
+    audio.setMicVolume(0.60F);
+    audio.setMicMuted(true);
+    TEST_CHECK(previews.size() == 7U);
+    TEST_CHECK(previews[5].isInput && previews[5].id == 203U);
+    TEST_CHECK(previews[6].isInput && previews[6].id == 203U && previews[6].muted);
+  }
+
+  [[gnu::noinline]] void bindIpcInFreshFrame(FreebsdOssAudioImpl& audio, IpcService& ipc, const ConfigService& config) {
+    audio.registerIpc(ipc, config);
+  }
+
+  void testRegisterIpcCommands() {
+    float sinkVol = 0.65F;
+    bool sinkMuted = false;
+    float sourceVol = 0.50F;
+    bool sourceMuted = false;
+
+    FreebsdOssAudioOps ops{
+        .probe = [] { return OssProbeResult{}; },
+        .probePulse = [&] -> std::optional<AudioState> {
+          AudioState st;
+          AudioNode sink{
+              .id = freebsd_oss::kPulseSinkIdBase + 10U,
+              .name = "bsdbluez_headset",
+              .description = "AirPods Pro 2",
+              .mediaClass = "Audio/Sink",
+              .volume = sinkVol,
+              .muted = sinkMuted,
+              .channelCount = 1U,
+              .isDefault = true,
+          };
+          AudioNode source{
+              .id = freebsd_oss::kPulseSourceIdBase + 18U,
+              .name = "bsdbluez_headset_mic",
+              .description = "AirPods Pro 2",
+              .mediaClass = "Audio/Source",
+              .volume = sourceVol,
+              .muted = sourceMuted,
+              .channelCount = 1U,
+              .isDefault = true,
+          };
+          st.defaultSinkId = sink.id;
+          st.defaultSourceId = source.id;
+          st.sinks = {sink};
+          st.sources = {source};
+          return st;
+        },
+        .setPulseSinkVolume =
+            [&](std::uint32_t, std::string_view, float vol) {
+              sinkVol = vol;
+              return true;
+            },
+        .setPulseSinkMuted =
+            [&](std::uint32_t, std::string_view, bool muted) {
+              sinkMuted = muted;
+              return true;
+            },
+        .setPulseSourceVolume =
+            [&](std::uint32_t, std::string_view, float vol) {
+              sourceVol = vol;
+              return true;
+            },
+        .setPulseSourceMuted =
+            [&](std::uint32_t, std::string_view, bool muted) {
+              sourceMuted = muted;
+              return true;
+            },
+    };
+
+    FreebsdOssAudioImpl audio(ops);
+    IpcService ipc;
+    ConfigService config;
+    bindIpcInFreshFrame(audio, ipc, config);
+
+    int previews = 0;
+    audio.setVolumePreviewCallback([&](bool, std::uint32_t, float, bool) { ++previews; });
+
+    TEST_CHECK(ipc.execute("volume-up") == "ok\n");
+    TEST_NEAR(sinkVol, 0.70F, 0.001F);
+    TEST_CHECK(ipc.execute("volume-down") == "ok\n");
+    TEST_NEAR(sinkVol, 0.65F, 0.001F);
+    TEST_CHECK(ipc.execute("volume-mute") == "ok\n");
+    TEST_CHECK(sinkMuted);
+    TEST_CHECK(ipc.execute("volume-set 65%") == "ok\n");
+    TEST_NEAR(sinkVol, 0.65F, 0.001F);
+    TEST_CHECK(ipc.execute("mic-volume-up") == "ok\n");
+    TEST_NEAR(sourceVol, 0.55F, 0.001F);
+    TEST_CHECK(ipc.execute("mic-volume-down") == "ok\n");
+    TEST_NEAR(sourceVol, 0.50F, 0.001F);
+    TEST_CHECK(ipc.execute("mic-mute") == "ok\n");
+    TEST_CHECK(sourceMuted);
+    TEST_CHECK(ipc.execute("mic-volume-set 40%") == "ok\n");
+    TEST_NEAR(sourceVol, 0.40F, 0.001F);
+    TEST_CHECK(previews == 8);
+  }
+
 } // namespace
 
 int main() {
@@ -249,5 +764,11 @@ int main() {
   testUnitIdHelpers();
   testOssAudioImplLifecycleAndControls();
   testOssSoundOutput();
+  testParsePulseAudioState();
+  testPulseAudioHybridRoutingAndFallback();
+  testIsRelevantPulseSubscribeLine();
+  testConsumePulseSubscribeChunk();
+  testVolumePreviewCallbacksMatchPipeWire();
+  testRegisterIpcCommands();
   return 0;
 }

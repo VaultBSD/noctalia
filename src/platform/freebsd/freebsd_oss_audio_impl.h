@@ -7,6 +7,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct pw_core;
@@ -19,6 +20,9 @@ namespace freebsd_oss {
 
   inline constexpr std::uint32_t kSinkIdBase = 100U;
   inline constexpr std::uint32_t kSourceIdBase = 200U;
+  inline constexpr std::uint32_t kPulseSinkIdBase = 10000U;
+  inline constexpr std::uint32_t kPulseSourceIdBase = 20000U;
+  inline constexpr std::uint32_t kPulseStreamIdBase = 30000U;
 
   struct OssDeviceSnapshot {
     int unit = -1;
@@ -40,11 +44,23 @@ namespace freebsd_oss {
   /// Builds Noctalia's UI AudioState from probed FreeBSD OSS mixer units.
   [[nodiscard]] AudioState buildAudioState(const OssProbeResult& probe, std::optional<int> selectedSourceUnit);
 
+  /// Parses `pactl --format=json` outputs into Noctalia's AudioState (returns nullopt on invalid/unavailable JSON).
+  [[nodiscard]] std::optional<AudioState> parsePulseAudioState(
+      std::string_view infoJson, std::string_view sinksJson, std::string_view sourcesJson,
+      std::string_view sinkInputsJson
+  );
+
   /// Extracts sink unit index (>= 0) from a FreeBSD OSS sink node id, or nullopt if invalid.
   [[nodiscard]] std::optional<int> sinkUnitFromNodeId(std::uint32_t id) noexcept;
 
   /// Extracts source unit index (>= 0) from a FreeBSD OSS source node id, or nullopt if invalid.
   [[nodiscard]] std::optional<int> sourceUnitFromNodeId(std::uint32_t id) noexcept;
+
+  /// Returns true if a `pactl subscribe` line describes an audio-relevant object change.
+  [[nodiscard]] bool isRelevantPulseSubscribeLine(std::string_view line) noexcept;
+
+  /// Appends a `pactl subscribe` chunk into a bounded buffer and returns true if any complete line is relevant.
+  [[nodiscard]] bool consumePulseSubscribeChunk(std::string& buffer, std::string_view chunk);
 
 } // namespace freebsd_oss
 
@@ -55,9 +71,25 @@ struct FreebsdOssAudioOps {
   std::function<bool(int unit, float volume)> setRecVolume;
   std::function<bool(int unit, bool muted)> setRecMuted;
   std::function<bool(int unit)> setDefaultUnit;
+
+  // Optional PulseAudio hooks (when present & probePulse returns a value, PulseAudio sinks,
+  // sources, and sink-inputs are exposed so Bluetooth/USB/OSS PulseAudio routes appear cleanly).
+  std::function<std::optional<AudioState>()> probePulse;
+  std::function<bool(std::uint32_t id, std::string_view name, float volume)> setPulseSinkVolume;
+  std::function<bool(std::uint32_t id, std::string_view name, bool muted)> setPulseSinkMuted;
+  std::function<bool(std::uint32_t id, std::string_view name)> setPulseDefaultSink;
+  std::function<bool(std::uint32_t id, std::string_view name, float volume)> setPulseSourceVolume;
+  std::function<bool(std::uint32_t id, std::string_view name, bool muted)> setPulseSourceMuted;
+  std::function<bool(std::uint32_t id, std::string_view name)> setPulseDefaultSource;
+  std::function<bool(std::uint32_t id, float volume)> setPulseStreamVolume;
+  std::function<bool(std::uint32_t id, bool muted)> setPulseStreamMuted;
+  std::function<bool(std::uint32_t streamId, std::uint32_t targetSinkId, std::string_view targetSinkName)>
+      movePulseStream;
+  bool enablePulseSubscribe = false;
 };
 
-/// Native FreeBSD OSS audio backend powered by libmixer(3) and hw.snd.default_unit.
+/// Native FreeBSD audio backend supporting PulseAudio (`pactl`, including Bluetooth HFP/OSS modules)
+/// with automatic fallback to `libmixer(3)` / `hw.snd.default_unit`.
 class FreebsdOssAudioImpl {
 public:
   static constexpr bool kSupported = true;
@@ -66,7 +98,7 @@ public:
   using VolumePreviewCallback = std::function<void(bool isInput, std::uint32_t id, float volume, bool muted)>;
 
   explicit FreebsdOssAudioImpl(FreebsdOssAudioOps ops = defaultOps());
-  ~FreebsdOssAudioImpl() = default;
+  ~FreebsdOssAudioImpl();
 
   FreebsdOssAudioImpl(const FreebsdOssAudioImpl&) = delete;
   FreebsdOssAudioImpl& operator=(const FreebsdOssAudioImpl&) = delete;
@@ -77,7 +109,7 @@ public:
   void setVolumePreviewCallback(VolumePreviewCallback callback) { m_volumePreviewCallback = std::move(callback); }
   void setWirePlumberMixer(WirePlumberMixer* /*mixer*/) {}
 
-  int fd() const noexcept { return -1; }
+  int fd() const noexcept { return m_pulseSubscribeFd; }
   int cameraFd() const noexcept { return -1; }
   int pollTimeoutMs() const noexcept;
   void dispatch();
@@ -105,9 +137,9 @@ public:
   void setMicMuted(bool muted);
   void emitVolumePreview(bool isInput, std::uint32_t id, float volume) const;
 
-  void setProgramOutputVolume(std::uint32_t /*id*/, float /*volume*/) {}
-  void setProgramOutputMuted(std::uint32_t /*id*/, bool /*muted*/) {}
-  void moveProgramOutput(std::uint32_t /*programStreamId*/, std::uint32_t /*targetSinkId*/) {}
+  void setProgramOutputVolume(std::uint32_t id, float volume);
+  void setProgramOutputMuted(std::uint32_t id, bool muted);
+  void moveProgramOutput(std::uint32_t programStreamId, std::uint32_t targetSinkId);
 
   void registerIpc(IpcService& ipc, const ConfigService& config);
   std::uint64_t changeSerial() const noexcept { return m_changeSerial; }
@@ -118,9 +150,18 @@ public:
 
 private:
   void refreshFromOps(bool notifyIfChanged);
+  void refreshAfterControlChange();
+  [[nodiscard]] std::chrono::milliseconds activePollInterval() const noexcept;
+  [[nodiscard]] std::optional<float> applySinkVolume(std::uint32_t id, float volume);
+  [[nodiscard]] bool applySinkMuted(std::uint32_t id, bool muted);
+  [[nodiscard]] std::optional<float> applySourceVolume(std::uint32_t id, float volume);
+  [[nodiscard]] bool applySourceMuted(std::uint32_t id, bool muted);
+  void startPulseSubscriber() noexcept;
+  void stopPulseSubscriber() noexcept;
   float relativeAdjustTarget(int gesture, float baseStep, float direction, float current, float maxVolume);
   const AudioNode* findSink(std::uint32_t id) const noexcept;
   const AudioNode* findSource(std::uint32_t id) const noexcept;
+  const AudioNode* findProgramOutput(std::uint32_t id) const noexcept;
 
   struct RelativeAdjust {
     std::chrono::steady_clock::time_point lastAt;
@@ -133,9 +174,15 @@ private:
   PrivacyState m_privacyState;
   std::optional<int> m_selectedSourceUnit;
   std::chrono::steady_clock::time_point m_lastPollAt;
+  std::chrono::steady_clock::time_point m_lastControlRefreshAt;
   RelativeAdjust m_relativeAdjust;
   ChangeCallback m_changeCallback;
   VolumePreviewCallback m_volumePreviewCallback;
   std::uint64_t m_changeSerial = 0;
+  std::string m_pulseSubscribeBuf;
+  int m_pulseSubscribeFd = -1;
+#ifdef __FreeBSD__
+  std::int64_t m_pulseSubscribePid = -1;
+#endif
   bool m_hasConnected = false;
 };

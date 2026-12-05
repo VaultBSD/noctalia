@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/timer_manager.h"
+#include "dbus/bluetooth/bluetooth_audio_options.h"
 #include "shell/control_center/tab.h"
 #include "ui/signal.h"
 
@@ -13,6 +14,7 @@
 #include <string_view>
 #include <vector>
 
+class BluetoothService;
 class ConfigService;
 class Button;
 class ContextMenuPopup;
@@ -25,6 +27,7 @@ class PipeWireService;
 class RenderContext;
 class Renderer;
 class ScrollView;
+class Segmented;
 class Select;
 class Slider;
 class WaylandConnection;
@@ -35,7 +38,7 @@ class AudioTab : public Tab {
 public:
   AudioTab(
       PipeWireService* audio, EasyEffectsService* easyEffects, MprisService* mpris, ConfigService* config,
-      WaylandConnection* wayland, RenderContext* renderContext
+      WaylandConnection* wayland, RenderContext* renderContext, BluetoothService* bluetooth = nullptr
   );
   ~AudioTab() override;
 
@@ -72,6 +75,7 @@ private:
     std::string_view muteGlyph;
     std::function<void(float)> queueVolume;
     std::function<void()> toggleMute;
+    bool showBluetoothAudioControls = false;
   };
 
   void doLayout(Renderer& renderer, float contentWidth, float bodyHeight) override;
@@ -88,11 +92,14 @@ private:
   void openDeviceMenu(DeviceVolumeCardState& card, const DeviceMenuModel& menu);
   void openProgramRoutingMenu(Node* anchor, std::uint32_t programStreamId);
   void syncEffectsProfileControls(Renderer& renderer);
+  bool syncBluetoothAudioControls();
+  void snapBackBluetoothAudioControls();
 
   PipeWireService* m_audio = nullptr;
   EasyEffectsService* m_easyEffects = nullptr;
   MprisService* m_mpris = nullptr;
   ConfigService* m_config = nullptr;
+  BluetoothService* m_bluetooth = nullptr;
   Signal<>::ScopedConnection m_appIconColorizeConn;
   WaylandConnection* m_wayland = nullptr;
   RenderContext* m_renderContext = nullptr;
@@ -116,6 +123,15 @@ private:
   float m_lastSyncedPercentLabelSliderMax = -1.0F;
   DeviceVolumeCardState m_outputDeviceVolume;
   DeviceVolumeCardState m_inputDeviceVolume;
+  Flex* m_btAudioSection = nullptr;
+  Label* m_btAudioModeLabel = nullptr;
+  Segmented* m_btAudioModeSegmented = nullptr;
+  Flex* m_btAudioCodecRow = nullptr;
+  Select* m_btAudioCodecSelect = nullptr;
+  std::string m_btAudioDevicePath;
+  std::vector<BluetoothAudioProfileOption> m_btProfileOptions;
+  std::vector<BluetoothAudioCodecOption> m_btCodecOptions;
+  std::string m_lastBluetoothAudioKey;
   std::unique_ptr<ContextMenuPopup> m_deviceMenuPopup;
   DeviceVolumeCardState* m_openDeviceMenuCard = nullptr;
   std::uint32_t m_openProgramRoutingMenuStreamId = 0;

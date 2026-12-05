@@ -296,6 +296,10 @@
   "control-center": {
     "audio": {
       "application-volumes": "Application Volumes",
+      "bluetooth-codec": "Codec",
+      "bluetooth-mode": "Bluetooth Mode",
+      "bluetooth-mode-device": "Bluetooth Mode · {device}",
+      "choose-bluetooth-codec": "Choose a codec",
       "choose-effects-profile": "Choose a profile",
       "default-device": "Default device",
       "effects-profile": "Effects",
@@ -315,6 +319,28 @@
     "bluetooth": {
       "accept": "Accept",
       "address": "Address",
+      "audio-codec": "Audio Codec",
+      "audio-codec-option": {
+        "aac-balanced": "AAC (Balanced)",
+        "aac-high": "AAC (High)",
+        "aac-low": "AAC (Low)",
+        "cvsd": "CVSD (8 kHz)",
+        "msbc": "mSBC (16 kHz)",
+        "sbc-balanced": "SBC (Balanced)",
+        "sbc-high": "SBC (High)",
+        "sbc-low": "SBC (Low)"
+      },
+      "audio-mode": "Audio Mode",
+      "audio-profile": {
+        "a2dp": "Headphones (A2DP)",
+        "hfp": "Handsfree (HFP)",
+        "off": "Off"
+      },
+      "audio-profile-short": {
+        "a2dp": "Headphones",
+        "hfp": "Handsfree",
+        "off": "Audio Off"
+      },
       "auto-reconnect": "Auto-reconnect",
       "bluetooth": "Bluetooth",
       "enter-code": "Enter code",

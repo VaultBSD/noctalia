@@ -1,0 +1,165 @@
+#include "dbus/bluetooth/bluetooth_audio_options.h"
+#include "i18n/i18n_service.h"
+#include "tests/test_check.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <print>
+#include <string>
+#include <vector>
+
+int main(int argc, char* argv[]) {
+  if (argc != 2) {
+    std::println(stderr, "bluetooth_audio_options_test: expected assets directory");
+    return 1;
+  }
+  ::setenv("NOCTALIA_APP_ASSETS_DIR", argv[1], 1);
+  i18n::Service::instance().init("en");
+
+  // A2DP headphones/earbuds with AAC & SBC.
+  {
+    BluetoothDeviceInfo dev;
+    dev.path = "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF";
+    dev.address = "AA:BB:CC:DD:EE:FF";
+    dev.alias = "AirPods Pro 2";
+    dev.connected = true;
+    dev.availableAudioProfiles = {"a2dp_sink", "hfp_hf", "off"};
+    dev.activeAudioProfile = "a2dp_sink";
+    dev.availableAudioCodecs = {"aac", "sbc"};
+    dev.activeAudioCodec = "aac";
+    dev.audioQuality = "high";
+    dev.audioDspDevice = "/dev/dsp.bta2dp";
+    dev.audioSampleRate = 48000;
+    dev.audioChannels = 2;
+
+    const auto profiles = bluetoothAudioProfileOptions(dev);
+    TEST_CHECK(profiles.size() == 3);
+    TEST_CHECK(profiles[0].id == "a2dp_sink");
+    TEST_CHECK(profiles[0].label == "Headphones (A2DP)");
+    TEST_CHECK(profiles[0].shortLabel == "Headphones");
+    TEST_CHECK(profiles[1].id == "hfp_hf");
+    TEST_CHECK(profiles[1].label == "Handsfree (HFP)");
+    TEST_CHECK(profiles[1].shortLabel == "Handsfree");
+    TEST_CHECK(profiles[2].id == "off");
+    TEST_CHECK(profiles[2].label == "Off");
+    TEST_CHECK(profiles[2].shortLabel == "Off");
+    TEST_CHECK(activeAudioProfileIndex(dev, profiles) == std::optional<std::size_t>{0});
+
+    const auto codecs = bluetoothAudioCodecOptions(dev);
+    TEST_CHECK(codecs.size() == 4);
+    TEST_CHECK(codecs[0].codec == "aac" && codecs[0].quality == "high" && codecs[0].label == "AAC (High)");
+    TEST_CHECK(codecs[1].codec == "aac" && codecs[1].quality == "medium" && codecs[1].label == "AAC (Balanced)");
+    TEST_CHECK(codecs[2].codec == "sbc" && codecs[2].quality == "high" && codecs[2].label == "SBC (High)");
+    TEST_CHECK(codecs[3].codec == "sbc" && codecs[3].quality == "medium" && codecs[3].label == "SBC (Balanced)");
+    TEST_CHECK(activeAudioCodecIndex(dev, codecs) == std::optional<std::size_t>{0});
+
+    dev.activeAudioCodec = "sbc";
+    dev.audioQuality = "medium";
+    TEST_CHECK(activeAudioCodecIndex(dev, codecs) == std::optional<std::size_t>{3});
+
+    dev.activeAudioCodec = "aac";
+    dev.audioQuality = "low";
+    const auto lowCodecs = bluetoothAudioCodecOptions(dev);
+    TEST_CHECK(lowCodecs.size() == 5);
+    TEST_CHECK(lowCodecs[2].codec == "aac" && lowCodecs[2].quality == "low" && lowCodecs[2].label == "AAC (Low)");
+    TEST_CHECK(activeAudioCodecIndex(dev, lowCodecs) == std::optional<std::size_t>{2});
+
+    dev.activeAudioCodec = "aac";
+    dev.audioQuality = "high";
+    TEST_CHECK(bluetoothAudioSummaryText(dev) == "Headphones \u00b7 AAC");
+    TEST_CHECK(std::string(bluetoothAudioProfileGlyph(dev.activeAudioProfile)) == "headphones");
+
+    dev.connected = false;
+    TEST_CHECK(bluetoothAudioSummaryText(dev).empty());
+  }
+
+  // HFP handsfree mode with mSBC & CVSD.
+  {
+    BluetoothDeviceInfo dev;
+    dev.connected = true;
+    dev.availableAudioProfiles = {"a2dp_sink", "hfp_hf", "off"};
+    dev.activeAudioProfile = "hfp_hf";
+    dev.availableAudioCodecs = {"msbc", "cvsd"};
+    dev.activeAudioCodec = "msbc";
+    dev.audioQuality = "high";
+
+    const auto profiles = bluetoothAudioProfileOptions(dev);
+    TEST_CHECK(activeAudioProfileIndex(dev, profiles) == std::optional<std::size_t>{1});
+
+    const auto codecs = bluetoothAudioCodecOptions(dev);
+    TEST_CHECK(codecs.size() == 2);
+    TEST_CHECK(codecs[0].codec == "msbc" && codecs[0].label == "mSBC (16 kHz)");
+    TEST_CHECK(codecs[1].codec == "cvsd" && codecs[1].label == "CVSD (8 kHz)");
+    TEST_CHECK(activeAudioCodecIndex(dev, codecs) == std::optional<std::size_t>{0});
+    TEST_CHECK(bluetoothAudioSummaryText(dev) == "Handsfree \u00b7 mSBC");
+    TEST_CHECK(std::string(bluetoothAudioProfileGlyph(dev.activeAudioProfile)) == "headset");
+  }
+
+  // Off profile hides codecs.
+  {
+    BluetoothDeviceInfo dev;
+    dev.connected = true;
+    dev.availableAudioProfiles = {"a2dp_sink", "hfp_hf", "off"};
+    dev.activeAudioProfile = "off";
+    dev.availableAudioCodecs = {};
+    dev.activeAudioCodec = "";
+
+    TEST_CHECK(bluetoothAudioCodecOptions(dev).empty());
+    TEST_CHECK(bluetoothAudioSummaryText(dev) == "Audio Off");
+    TEST_CHECK(std::string(bluetoothAudioProfileGlyph(dev.activeAudioProfile)) == "headphones-off");
+  }
+
+  // Device matching & active BT device selection for AudioTab.
+  {
+    BluetoothDeviceInfo disconnected;
+    disconnected.path = "/org/bluez/hci0/dev_11_22_33_44_55_66";
+    disconnected.address = "11:22:33:44:55:66";
+    disconnected.alias = "Old Headphones";
+    disconnected.connected = false;
+    disconnected.availableAudioProfiles = {"a2dp_sink", "off"};
+
+    BluetoothDeviceInfo airpods;
+    airpods.path = "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF";
+    airpods.address = "AA:BB:CC:DD:EE:FF";
+    airpods.alias = "AirPods Pro 2";
+    airpods.connected = true;
+    airpods.availableAudioProfiles = {"a2dp_sink", "hfp_hf", "off"};
+    airpods.activeAudioProfile = "a2dp_sink";
+    airpods.audioDspDevice = "/dev/dsp.bta2dp";
+
+    BluetoothDeviceInfo speaker;
+    speaker.path = "/org/bluez/hci0/dev_22_33_44_55_66_77";
+    speaker.address = "22:33:44:55:66:77";
+    speaker.alias = "Desk Speaker";
+    speaker.connected = true;
+    speaker.availableAudioProfiles = {"a2dp_sink", "off"};
+    speaker.activeAudioProfile = "a2dp_sink";
+
+    const std::vector<BluetoothDeviceInfo> devs{disconnected, airpods, speaker};
+
+    AudioNode pipewireSpeakerSink;
+    pipewireSpeakerSink.name = "bluez_output.22_33_44_55_66_77.1";
+    pipewireSpeakerSink.description = "Desk Speaker";
+    TEST_CHECK(audioNodeMatchesBluetoothDevice(pipewireSpeakerSink, speaker));
+    TEST_CHECK(!audioNodeMatchesBluetoothDevice(pipewireSpeakerSink, airpods));
+    TEST_CHECK(findActiveBluetoothAudioDevice(devs, &pipewireSpeakerSink, nullptr) == &devs[2]);
+
+    AudioNode bsdOssBtSink;
+    bsdOssBtSink.name = "oss_output.dsp.bta2dp";
+    bsdOssBtSink.description = "Bluetooth Audio (dsp.bta2dp)";
+    TEST_CHECK(audioNodeMatchesBluetoothDevice(bsdOssBtSink, airpods));
+    TEST_CHECK(findActiveBluetoothAudioDevice(devs, &bsdOssBtSink, nullptr) == &devs[1]);
+
+    AudioNode internalSpeakerSink;
+    internalSpeakerSink.name = "oss_output.dsp0";
+    internalSpeakerSink.description = "Built-in Audio";
+    TEST_CHECK(!audioNodeMatchesBluetoothDevice(internalSpeakerSink, airpods));
+    // Falls back to first connected BT audio device so user can still switch from AudioTab.
+    TEST_CHECK(findActiveBluetoothAudioDevice(devs, &internalSpeakerSink, nullptr) == &devs[1]);
+
+    const std::vector<BluetoothDeviceInfo> onlyDisconnected{disconnected};
+    TEST_CHECK(findActiveBluetoothAudioDevice(onlyDisconnected, &internalSpeakerSink, nullptr) == nullptr);
+  }
+
+  return 0;
+}

@@ -4,22 +4,30 @@
 #include "core/log.h"
 #include "ipc/ipc_arg_parse.h"
 #include "ipc/ipc_service.h"
+#include "system/process.h"
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <format>
 #include <memory>
+#include <nlohmann/json.hpp>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
 
 #ifdef __FreeBSD__
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
 #include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
 extern "C" {
 #include <mixer.h>
 }
@@ -29,7 +37,10 @@ namespace {
 
   constexpr Logger kLog("audio.oss");
   constexpr float kVolumeStepDefault = 0.05F;
-  constexpr auto kPollInterval = std::chrono::milliseconds(1000);
+  constexpr auto kOssPollInterval = std::chrono::milliseconds(1000);
+  constexpr auto kPulseFallbackPollInterval = std::chrono::milliseconds(5000);
+  constexpr auto kSelfSubscribeCooldown = std::chrono::milliseconds(150);
+  constexpr std::size_t kMaxPulseSubscribeBufBytes = 16384;
   constexpr auto kVolumeHoldWindow = std::chrono::milliseconds(800);
   constexpr auto kVolumeHoldMinIpcInterval = std::chrono::milliseconds(50);
 
@@ -189,7 +200,120 @@ namespace {
     }
     return ::mixer_set_dunit(mix.get(), unit) == 0;
   }
+
+  constexpr auto kPactlTimeout = std::chrono::milliseconds(1500);
+
+  [[nodiscard]] std::string formatPulseTarget(std::uint32_t rawId, std::string_view name) {
+    return !name.empty() ? std::string(name) : std::to_string(rawId);
+  }
+
+  [[nodiscard]] std::string formatVolumePercent(float volume) {
+    const float clamped = std::clamp(volume, 0.0F, 1.5F);
+    const int pct = static_cast<int>(std::lround(clamped * 100.0F));
+    return std::format("{}%", pct);
+  }
+
+  [[nodiscard]] bool runPactlCmd(const std::vector<std::string>& args) {
+    const auto res = process::runSyncWithTimeout(args, kPactlTimeout);
+    return static_cast<bool>(res);
+  }
+
+  void moveAllPulseStreams(std::string_view listKind, std::string_view moveSubcmd, std::string_view targetName) {
+    if (targetName.empty()) {
+      return;
+    }
+    const auto listRes =
+        process::runSyncWithTimeout({"pactl", "--format=json", "list", std::string(listKind)}, kPactlTimeout);
+    if (!listRes) {
+      return;
+    }
+    const auto arr = nlohmann::json::parse(listRes.out, nullptr, false);
+    if (!arr.is_array()) {
+      return;
+    }
+    for (const auto& item : arr) {
+      if (item.is_object() && item.contains("index") && item["index"].is_number_integer()) {
+        const auto idx = item["index"].get<std::uint32_t>();
+        (void)runPactlCmd({"pactl", std::string(moveSubcmd), std::to_string(idx), std::string(targetName)});
+      }
+    }
+  }
+
+  [[nodiscard]] std::optional<int> parseOssOutputUnitFromName(std::string_view name) noexcept {
+    static constexpr std::string_view kPrefix = "oss_output.dsp";
+    if (!name.starts_with(kPrefix)) {
+      return std::nullopt;
+    }
+    const std::string_view suffix = name.substr(kPrefix.size());
+    if (suffix.empty()) {
+      return std::nullopt;
+    }
+    int unit = 0;
+    for (const char ch : suffix) {
+      if (ch < '0' || ch > '9') {
+        return std::nullopt;
+      }
+      unit = (unit * 10) + (ch - '0');
+    }
+    return unit;
+  }
+
+  [[nodiscard]] std::optional<AudioState> defaultProbePulse() {
+    const auto infoRes = process::runSyncWithTimeout({"pactl", "--format=json", "info"}, kPactlTimeout);
+    if (!infoRes) {
+      return std::nullopt;
+    }
+    const auto sinksRes = process::runSyncWithTimeout({"pactl", "--format=json", "list", "sinks"}, kPactlTimeout);
+    if (!sinksRes) {
+      return std::nullopt;
+    }
+    const auto sourcesRes = process::runSyncWithTimeout({"pactl", "--format=json", "list", "sources"}, kPactlTimeout);
+    if (!sourcesRes) {
+      return std::nullopt;
+    }
+    const auto inputsRes =
+        process::runSyncWithTimeout({"pactl", "--format=json", "list", "sink-inputs"}, kPactlTimeout);
+    const std::string_view inputsJson = inputsRes ? std::string_view(inputsRes.out) : std::string_view("[]");
+    return freebsd_oss::parsePulseAudioState(infoRes.out, sinksRes.out, sourcesRes.out, inputsJson);
+  }
 #endif
+
+  [[nodiscard]] std::string jsonPropString(const nlohmann::json& props, std::string_view key) {
+    if (!props.is_object()) {
+      return {};
+    }
+    const auto it = props.find(std::string(key));
+    if (it == props.end() || !it->is_string()) {
+      return {};
+    }
+    return it->get<std::string>();
+  }
+
+  [[nodiscard]] std::uint32_t countChannelMap(const nlohmann::json& obj, float& volumeOut) {
+    volumeOut = 1.0F;
+    if (obj.contains("volume") && obj["volume"].is_object() && !obj["volume"].empty()) {
+      double sum = 0.0;
+      std::uint32_t count = 0U;
+      for (const auto& [chName, chObj] : obj["volume"].items()) {
+        (void)chName;
+        if (chObj.is_object() && chObj.contains("value") && chObj["value"].is_number()) {
+          sum += chObj["value"].get<double>() / 65536.0;
+          ++count;
+        }
+      }
+      if (count > 0U) {
+        volumeOut = std::clamp(static_cast<float>(sum / static_cast<double>(count)), 0.0F, 1.5F);
+        return count;
+      }
+    }
+    if (obj.contains("channel_map") && obj["channel_map"].is_string()) {
+      const auto& mapStr = obj["channel_map"].get_ref<const std::string&>();
+      if (!mapStr.empty()) {
+        return static_cast<std::uint32_t>(std::count(mapStr.begin(), mapStr.end(), ',') + 1);
+      }
+    }
+    return 2U;
+  }
 
 } // namespace
 
@@ -207,6 +331,54 @@ namespace freebsd_oss {
       return std::nullopt;
     }
     return static_cast<int>(id - kSourceIdBase);
+  }
+
+  bool isRelevantPulseSubscribeLine(std::string_view line) noexcept {
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' ' || line.back() == '\t')) {
+      line.remove_suffix(1);
+    }
+    if (!line.starts_with("Event ")) {
+      return false;
+    }
+    const std::size_t onPos = line.find(" on ");
+    if (onPos == std::string_view::npos) {
+      return false;
+    }
+    const std::string_view rest = line.substr(onPos + 4);
+    static constexpr std::array<std::string_view, 6> kRelevantTypes = {
+        "sink", "source", "sink-input", "source-output", "server", "card",
+    };
+    return std::ranges::any_of(kRelevantTypes, [rest](std::string_view type) {
+      return rest == type || (rest.starts_with(type) && rest[type.size()] == ' ');
+    });
+  }
+
+  bool consumePulseSubscribeChunk(std::string& buffer, std::string_view chunk) {
+    if (buffer.size() + chunk.size() > kMaxPulseSubscribeBufBytes) {
+      buffer.clear();
+    }
+    if (chunk.size() > kMaxPulseSubscribeBufBytes) {
+      chunk.remove_prefix(chunk.size() - kMaxPulseSubscribeBufBytes);
+    }
+    buffer.append(chunk);
+
+    bool relevant = false;
+    std::size_t pos = 0;
+    while (true) {
+      const std::size_t nl = buffer.find('\n', pos);
+      if (nl == std::string::npos) {
+        break;
+      }
+      const std::string_view line(buffer.data() + pos, nl - pos);
+      if (isRelevantPulseSubscribeLine(line)) {
+        relevant = true;
+      }
+      pos = nl + 1;
+    }
+    if (pos > 0) {
+      buffer.erase(0, pos);
+    }
+    return relevant;
   }
 
   AudioState buildAudioState(const OssProbeResult& probe, std::optional<int> selectedSourceUnit) {
@@ -314,6 +486,167 @@ namespace freebsd_oss {
     return state;
   }
 
+  std::optional<AudioState> parsePulseAudioState(
+      std::string_view infoJson, std::string_view sinksJson, std::string_view sourcesJson,
+      std::string_view sinkInputsJson
+  ) {
+    const auto infoObj = nlohmann::json::parse(infoJson, nullptr, false);
+    const auto sinksArr = nlohmann::json::parse(sinksJson, nullptr, false);
+    const auto sourcesArr = nlohmann::json::parse(sourcesJson, nullptr, false);
+    const auto inputsArr = nlohmann::json::parse(sinkInputsJson.empty() ? "[]" : sinkInputsJson, nullptr, false);
+
+    if (!infoObj.is_object() || !sinksArr.is_array() || !sourcesArr.is_array()) {
+      return std::nullopt;
+    }
+
+    const std::string defaultSinkName =
+        (infoObj.contains("default_sink_name") && infoObj["default_sink_name"].is_string())
+        ? infoObj["default_sink_name"].get<std::string>()
+        : std::string{};
+    const std::string defaultSourceName =
+        (infoObj.contains("default_source_name") && infoObj["default_source_name"].is_string())
+        ? infoObj["default_source_name"].get<std::string>()
+        : std::string{};
+
+    AudioState state;
+    std::unordered_map<std::uint32_t, std::uint32_t> pulseIdxToNodeId;
+
+    for (const auto& item : sinksArr) {
+      if (!item.is_object() || !item.contains("index") || !item["index"].is_number_integer()) {
+        continue;
+      }
+      const auto rawIdx = item["index"].get<std::int64_t>();
+      if (rawIdx < 0 || rawIdx >= 10000) {
+        continue;
+      }
+      const auto idx = static_cast<std::uint32_t>(rawIdx);
+      const nlohmann::json& props = item.contains("properties") ? item["properties"] : nlohmann::json{};
+
+      AudioNode node;
+      node.id = kPulseSinkIdBase + idx;
+      node.name = (item.contains("name") && item["name"].is_string()) ? item["name"].get<std::string>() : "";
+      std::string desc = (item.contains("description") && item["description"].is_string())
+          ? item["description"].get<std::string>()
+          : std::string{};
+      if (desc.empty()) {
+        desc = jsonPropString(props, "device.description");
+      }
+      if (desc.empty()) {
+        desc = node.name;
+      }
+      node.description = std::move(desc);
+      node.iconName = jsonPropString(props, "device.icon_name");
+      node.mediaClass = "Audio/Sink";
+      node.muted = item.contains("mute") && item["mute"].is_boolean() && item["mute"].get<bool>();
+      node.channelCount = countChannelMap(item, node.volume);
+      node.isDefault = !defaultSinkName.empty() && node.name == defaultSinkName;
+      node.available = true;
+      if (node.isDefault) {
+        state.defaultSinkId = node.id;
+      }
+      pulseIdxToNodeId[idx] = node.id;
+      state.sinks.push_back(std::move(node));
+    }
+
+    if (state.defaultSinkId == 0U && !state.sinks.empty()) {
+      state.sinks.front().isDefault = true;
+      state.defaultSinkId = state.sinks.front().id;
+    }
+
+    for (const auto& item : sourcesArr) {
+      if (!item.is_object() || !item.contains("index") || !item["index"].is_number_integer()) {
+        continue;
+      }
+      const auto rawIdx = item["index"].get<std::int64_t>();
+      if (rawIdx < 0 || rawIdx >= 10000) {
+        continue;
+      }
+      const std::string name =
+          (item.contains("name") && item["name"].is_string()) ? item["name"].get<std::string>() : "";
+      const nlohmann::json& props = item.contains("properties") ? item["properties"] : nlohmann::json{};
+      const std::string devClass = jsonPropString(props, "device.class");
+      if (devClass == "monitor" || name.ends_with(".monitor")) {
+        continue;
+      }
+
+      const auto idx = static_cast<std::uint32_t>(rawIdx);
+      AudioNode node;
+      node.id = kPulseSourceIdBase + idx;
+      node.name = name;
+      std::string desc = (item.contains("description") && item["description"].is_string())
+          ? item["description"].get<std::string>()
+          : std::string{};
+      if (desc.empty()) {
+        desc = jsonPropString(props, "device.description");
+      }
+      if (desc.empty()) {
+        desc = node.name;
+      }
+      node.description = std::move(desc);
+      node.iconName = jsonPropString(props, "device.icon_name");
+      node.mediaClass = "Audio/Source";
+      node.muted = item.contains("mute") && item["mute"].is_boolean() && item["mute"].get<bool>();
+      node.channelCount = countChannelMap(item, node.volume);
+      node.isDefault = !defaultSourceName.empty() && node.name == defaultSourceName;
+      node.available = true;
+      if (node.isDefault) {
+        state.defaultSourceId = node.id;
+      }
+      state.sources.push_back(std::move(node));
+    }
+
+    if (state.defaultSourceId == 0U && !state.sources.empty()) {
+      state.sources.front().isDefault = true;
+      state.defaultSourceId = state.sources.front().id;
+    }
+
+    if (inputsArr.is_array()) {
+      for (const auto& item : inputsArr) {
+        if (!item.is_object() || !item.contains("index") || !item["index"].is_number_integer()) {
+          continue;
+        }
+        const auto rawIdx = item["index"].get<std::int64_t>();
+        if (rawIdx < 0 || rawIdx >= 10000) {
+          continue;
+        }
+        const auto idx = static_cast<std::uint32_t>(rawIdx);
+        const nlohmann::json& props = item.contains("properties") ? item["properties"] : nlohmann::json{};
+
+        AudioNode node;
+        node.id = kPulseStreamIdBase + idx;
+        node.mediaClass = "Stream/Output/Audio";
+        node.applicationName = jsonPropString(props, "application.name");
+        node.applicationId = jsonPropString(props, "application.id");
+        node.applicationBinary = jsonPropString(props, "application.process.binary");
+        node.streamTitle = jsonPropString(props, "media.name");
+        node.iconName = jsonPropString(props, "application.icon_name");
+        node.name = !node.applicationBinary.empty()
+            ? node.applicationBinary
+            : (!node.applicationName.empty() ? node.applicationName : std::format("stream-{}", idx));
+        node.description = !node.streamTitle.empty()
+            ? node.streamTitle
+            : (!node.applicationName.empty() ? node.applicationName : node.name);
+        node.muted = item.contains("mute") && item["mute"].is_boolean() && item["mute"].get<bool>();
+        node.channelCount = countChannelMap(item, node.volume);
+        node.available = true;
+
+        if (item.contains("sink") && item["sink"].is_number_integer()) {
+          const auto sinkRaw = item["sink"].get<std::int64_t>();
+          if (sinkRaw >= 0 && sinkRaw < 10000) {
+            const auto sinkIdx = static_cast<std::uint32_t>(sinkRaw);
+            if (const auto sit = pulseIdxToNodeId.find(sinkIdx); sit != pulseIdxToNodeId.end()) {
+              node.routeSinkId = sit->second;
+              node.routePinned = (state.defaultSinkId != 0U && sit->second != state.defaultSinkId);
+            }
+          }
+        }
+        state.programOutputs.push_back(std::move(node));
+      }
+    }
+
+    return state;
+  }
+
 } // namespace freebsd_oss
 
 FreebsdOssAudioOps FreebsdOssAudioImpl::defaultOps() {
@@ -325,6 +658,61 @@ FreebsdOssAudioOps FreebsdOssAudioImpl::defaultOps() {
       .setRecVolume = [](int unit, float volume) { return freebsdSetDevVolume(unit, true, volume); },
       .setRecMuted = [](int unit, bool muted) { return freebsdSetDevMuted(unit, true, muted); },
       .setDefaultUnit = freebsdSetDefaultUnit,
+      .probePulse = defaultProbePulse,
+      .setPulseSinkVolume =
+          [](std::uint32_t id, std::string_view name, float volume) {
+            return runPactlCmd({"pactl", "set-sink-volume", formatPulseTarget(id, name), formatVolumePercent(volume)});
+          },
+      .setPulseSinkMuted =
+          [](std::uint32_t id, std::string_view name, bool muted) {
+            return runPactlCmd({"pactl", "set-sink-mute", formatPulseTarget(id, name), muted ? "1" : "0"});
+          },
+      .setPulseDefaultSink =
+          [](std::uint32_t id, std::string_view name) {
+            const std::string target = formatPulseTarget(id, name);
+            if (!runPactlCmd({"pactl", "set-default-sink", target})) {
+              return false;
+            }
+            moveAllPulseStreams("sink-inputs", "move-sink-input", target);
+            if (const auto unit = parseOssOutputUnitFromName(name); unit.has_value()) {
+              (void)freebsdSetDefaultUnit(*unit);
+            }
+            return true;
+          },
+      .setPulseSourceVolume =
+          [](std::uint32_t id, std::string_view name, float volume) {
+            return runPactlCmd(
+                {"pactl", "set-source-volume", formatPulseTarget(id, name), formatVolumePercent(volume)}
+            );
+          },
+      .setPulseSourceMuted =
+          [](std::uint32_t id, std::string_view name, bool muted) {
+            return runPactlCmd({"pactl", "set-source-mute", formatPulseTarget(id, name), muted ? "1" : "0"});
+          },
+      .setPulseDefaultSource =
+          [](std::uint32_t id, std::string_view name) {
+            const std::string target = formatPulseTarget(id, name);
+            if (!runPactlCmd({"pactl", "set-default-source", target})) {
+              return false;
+            }
+            moveAllPulseStreams("source-outputs", "move-source-output", target);
+            return true;
+          },
+      .setPulseStreamVolume =
+          [](std::uint32_t id, float volume) {
+            return runPactlCmd({"pactl", "set-sink-input-volume", std::to_string(id), formatVolumePercent(volume)});
+          },
+      .setPulseStreamMuted =
+          [](std::uint32_t id, bool muted) {
+            return runPactlCmd({"pactl", "set-sink-input-mute", std::to_string(id), muted ? "1" : "0"});
+          },
+      .movePulseStream =
+          [](std::uint32_t streamId, std::uint32_t targetSinkId, std::string_view targetSinkName) {
+            return runPactlCmd(
+                {"pactl", "move-sink-input", std::to_string(streamId), formatPulseTarget(targetSinkId, targetSinkName)}
+            );
+          },
+      .enablePulseSubscribe = true,
   };
 #else
   return FreebsdOssAudioOps{
@@ -339,38 +727,174 @@ FreebsdOssAudioOps FreebsdOssAudioImpl::defaultOps() {
 }
 
 FreebsdOssAudioImpl::FreebsdOssAudioImpl(FreebsdOssAudioOps ops) : m_ops(std::move(ops)) {
+  if (m_ops.enablePulseSubscribe) {
+    startPulseSubscriber();
+  }
   refreshFromOps(false);
   m_hasConnected = true;
   m_lastPollAt = std::chrono::steady_clock::now();
 
   const AudioNode* sink = defaultSink();
   kLog.info(
-      "FreeBSD OSS audio active ({} output(s), {} input(s), default output: {})", m_state.sinks.size(),
+      "FreeBSD audio active ({} output(s), {} input(s), default output: {})", m_state.sinks.size(),
       m_state.sources.size(), sink != nullptr ? audioDeviceLabel(*sink) : "none"
   );
 }
 
+FreebsdOssAudioImpl::~FreebsdOssAudioImpl() { stopPulseSubscriber(); }
+
+void FreebsdOssAudioImpl::startPulseSubscriber() noexcept {
+  m_pulseSubscribeBuf.clear();
+#ifdef __FreeBSD__
+  std::array<int, 2> fds{-1, -1};
+  if (::pipe2(fds.data(), O_NONBLOCK | O_CLOEXEC) != 0) {
+    return;
+  }
+  const bool useStdbuf = (::access("/usr/bin/stdbuf", X_OK) == 0);
+  const pid_t child = ::fork();
+  if (child < 0) {
+    (void)::close(fds[0]);
+    (void)::close(fds[1]);
+    return;
+  }
+  if (child == 0) {
+    (void)::close(fds[0]);
+    const int devNull = ::open("/dev/null", O_RDWR);
+    if (devNull >= 0) {
+      (void)::dup2(devNull, STDIN_FILENO);
+      (void)::dup2(devNull, STDERR_FILENO);
+      if (devNull > STDERR_FILENO) {
+        (void)::close(devNull);
+      }
+    }
+    if (fds[1] != STDOUT_FILENO) {
+      (void)::dup2(fds[1], STDOUT_FILENO);
+      (void)::close(fds[1]);
+    }
+    if (useStdbuf) {
+      const char* argv[] = {"stdbuf", "-oL", "pactl", "subscribe", nullptr};
+      ::execv("/usr/bin/stdbuf", const_cast<char* const*>(argv));
+    } else {
+      const char* argv[] = {"pactl", "subscribe", nullptr};
+      ::execvp("pactl", const_cast<char* const*>(argv));
+    }
+    ::_exit(127);
+  }
+  (void)::close(fds[1]);
+  m_pulseSubscribeFd = fds[0];
+  m_pulseSubscribePid = static_cast<std::int64_t>(child);
+#endif
+}
+
+void FreebsdOssAudioImpl::stopPulseSubscriber() noexcept {
+  m_pulseSubscribeBuf.clear();
+#ifdef __FreeBSD__
+  if (m_pulseSubscribeFd >= 0) {
+    (void)::close(m_pulseSubscribeFd);
+    m_pulseSubscribeFd = -1;
+  }
+  if (m_pulseSubscribePid > 0) {
+    const pid_t pid = static_cast<pid_t>(m_pulseSubscribePid);
+    (void)::kill(pid, SIGTERM);
+    int st = 0;
+    for (int i = 0; i < 10; ++i) {
+      const pid_t wr = ::waitpid(pid, &st, WNOHANG);
+      if (wr == pid || wr < 0) {
+        m_pulseSubscribePid = -1;
+        return;
+      }
+      ::usleep(10000);
+    }
+    (void)::kill(pid, SIGKILL);
+    (void)::waitpid(pid, &st, 0);
+    m_pulseSubscribePid = -1;
+  }
+#endif
+}
+
+std::chrono::milliseconds FreebsdOssAudioImpl::activePollInterval() const noexcept {
+  return (m_pulseSubscribeFd >= 0) ? kPulseFallbackPollInterval : kOssPollInterval;
+}
+
 int FreebsdOssAudioImpl::pollTimeoutMs() const noexcept {
+  const auto pollInterval = activePollInterval();
   const auto elapsed = std::chrono::steady_clock::now() - m_lastPollAt;
-  if (elapsed >= kPollInterval) {
+  if (elapsed >= pollInterval) {
     return 0;
   }
-  const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(kPollInterval - elapsed);
+  const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(pollInterval - elapsed);
   return static_cast<int>(std::max<std::chrono::milliseconds::rep>(1, remaining.count()));
 }
 
 void FreebsdOssAudioImpl::dispatch() {
+  bool pulseSignaled = false;
+  bool pulseEof = false;
+#ifdef __FreeBSD__
+  if (m_pulseSubscribeFd >= 0) {
+    std::array<char, 512> buf{};
+    for (;;) {
+      const ssize_t n = ::read(m_pulseSubscribeFd, buf.data(), buf.size());
+      if (n > 0) {
+        if (freebsd_oss::consumePulseSubscribeChunk(
+                m_pulseSubscribeBuf, std::string_view(buf.data(), static_cast<std::size_t>(n))
+            )) {
+          pulseSignaled = true;
+        }
+        continue;
+      }
+      if (n == 0) {
+        if (!m_pulseSubscribeBuf.empty()) {
+          if (freebsd_oss::isRelevantPulseSubscribeLine(m_pulseSubscribeBuf)) {
+            pulseSignaled = true;
+          }
+          m_pulseSubscribeBuf.clear();
+        }
+        stopPulseSubscriber();
+        pulseEof = true;
+        break;
+      }
+      if (errno == EINTR) {
+        continue;
+      }
+      if (errno != EAGAIN && errno != EWOULDBLOCK) {
+        stopPulseSubscriber();
+      }
+      break;
+    }
+  }
+#endif
   const auto now = std::chrono::steady_clock::now();
-  if (now - m_lastPollAt < kPollInterval) {
+  const bool inControlCooldown = m_lastControlRefreshAt != std::chrono::steady_clock::time_point{}
+      && (now - m_lastControlRefreshAt) < kSelfSubscribeCooldown;
+  if (pulseSignaled && inControlCooldown) {
+    pulseSignaled = false;
+  }
+  if (!pulseSignaled && !pulseEof && (now - m_lastPollAt) < activePollInterval()) {
     return;
   }
   m_lastPollAt = now;
   refreshFromOps(true);
 }
 
+void FreebsdOssAudioImpl::refreshAfterControlChange() {
+  const auto now = std::chrono::steady_clock::now();
+  m_lastControlRefreshAt = now;
+  m_lastPollAt = now;
+  refreshFromOps(true);
+}
+
 void FreebsdOssAudioImpl::refreshFromOps(bool notifyIfChanged) {
-  const freebsd_oss::OssProbeResult probe = m_ops.probe ? m_ops.probe() : freebsd_oss::OssProbeResult{};
-  AudioState next = freebsd_oss::buildAudioState(probe, m_selectedSourceUnit);
+  std::optional<AudioState> pulseState;
+  if (m_ops.probePulse) {
+    pulseState = m_ops.probePulse();
+  }
+  AudioState next;
+  if (pulseState.has_value()) {
+    next = std::move(*pulseState);
+  } else {
+    const freebsd_oss::OssProbeResult probe = m_ops.probe ? m_ops.probe() : freebsd_oss::OssProbeResult{};
+    next = freebsd_oss::buildAudioState(probe, m_selectedSourceUnit);
+  }
   if (next == m_state) {
     return;
   }
@@ -399,6 +923,15 @@ const AudioNode* FreebsdOssAudioImpl::findSource(std::uint32_t id) const noexcep
   return nullptr;
 }
 
+const AudioNode* FreebsdOssAudioImpl::findProgramOutput(std::uint32_t id) const noexcept {
+  for (const auto& stream : m_state.programOutputs) {
+    if (stream.id == id) {
+      return &stream;
+    }
+  }
+  return nullptr;
+}
+
 const AudioNode* FreebsdOssAudioImpl::defaultSink() const noexcept {
   if (m_state.defaultSinkId != 0U) {
     if (const AudioNode* sink = findSink(m_state.defaultSinkId); sink != nullptr) {
@@ -417,39 +950,102 @@ const AudioNode* FreebsdOssAudioImpl::defaultSource() const noexcept {
   return !m_state.sources.empty() ? &m_state.sources.front() : nullptr;
 }
 
-void FreebsdOssAudioImpl::setSinkVolume(std::uint32_t id, float volume) {
-  if (!std::isfinite(volume) || findSink(id) == nullptr) {
-    return;
+std::optional<float> FreebsdOssAudioImpl::applySinkVolume(std::uint32_t id, float volume) {
+  const AudioNode* sink = findSink(id);
+  if (!std::isfinite(volume) || sink == nullptr) {
+    return std::nullopt;
+  }
+  if (id >= freebsd_oss::kPulseSinkIdBase && id < freebsd_oss::kPulseSourceIdBase) {
+    if (!m_ops.setPulseSinkVolume) {
+      return std::nullopt;
+    }
+    const float clamped = std::clamp(volume, 0.0F, 1.5F);
+    if (!m_ops.setPulseSinkVolume(id - freebsd_oss::kPulseSinkIdBase, sink->name, clamped)) {
+      kLog.warn("failed to set PulseAudio sink volume on {}", sink->name);
+      return std::nullopt;
+    }
+    refreshAfterControlChange();
+    return clamped;
   }
   const auto unit = freebsd_oss::sinkUnitFromNodeId(id);
   if (!unit.has_value() || !m_ops.setPlayVolume) {
-    return;
+    return std::nullopt;
   }
   const float clamped = std::clamp(volume, 0.0F, 1.0F);
   if (!m_ops.setPlayVolume(*unit, clamped)) {
     kLog.warn("failed to set playback volume on pcm{}", *unit);
-    return;
+    return std::nullopt;
   }
-  refreshFromOps(true);
+  refreshAfterControlChange();
+  return clamped;
 }
 
-void FreebsdOssAudioImpl::setSinkMuted(std::uint32_t id, bool muted) {
-  if (findSink(id) == nullptr) {
-    return;
+void FreebsdOssAudioImpl::setSinkVolume(std::uint32_t id, float volume) {
+  const std::optional<float> applied = applySinkVolume(id, volume);
+  if (applied.has_value() && id == m_state.defaultSinkId && m_state.defaultSinkId != 0U) {
+    emitVolumePreview(false, id, *applied);
+  }
+}
+
+bool FreebsdOssAudioImpl::applySinkMuted(std::uint32_t id, bool muted) {
+  const AudioNode* sink = findSink(id);
+  if (sink == nullptr) {
+    return false;
+  }
+  if (id >= freebsd_oss::kPulseSinkIdBase && id < freebsd_oss::kPulseSourceIdBase) {
+    if (!m_ops.setPulseSinkMuted) {
+      return false;
+    }
+    if (!m_ops.setPulseSinkMuted(id - freebsd_oss::kPulseSinkIdBase, sink->name, muted)) {
+      kLog.warn("failed to set PulseAudio sink mute on {}", sink->name);
+      return false;
+    }
+    refreshAfterControlChange();
+    return true;
   }
   const auto unit = freebsd_oss::sinkUnitFromNodeId(id);
   if (!unit.has_value() || !m_ops.setPlayMuted) {
-    return;
+    return false;
   }
   if (!m_ops.setPlayMuted(*unit, muted)) {
     kLog.warn("failed to set playback mute on pcm{}", *unit);
+    return false;
+  }
+  refreshAfterControlChange();
+  return true;
+}
+
+void FreebsdOssAudioImpl::setSinkMuted(std::uint32_t id, bool muted) {
+  const AudioNode* sink = findSink(id);
+  if (sink == nullptr) {
     return;
   }
-  refreshFromOps(true);
+  const bool beforeMuted = sink->muted;
+  if (!applySinkMuted(id, muted)) {
+    return;
+  }
+  if (beforeMuted != muted && id == m_state.defaultSinkId && m_state.defaultSinkId != 0U) {
+    const AudioNode* updated = findSink(id);
+    if (updated != nullptr) {
+      emitVolumePreview(false, id, updated->volume);
+    }
+  }
 }
 
 void FreebsdOssAudioImpl::setDefaultSink(std::uint32_t id) {
-  if (findSink(id) == nullptr) {
+  const AudioNode* sink = findSink(id);
+  if (sink == nullptr) {
+    return;
+  }
+  if (id >= freebsd_oss::kPulseSinkIdBase && id < freebsd_oss::kPulseSourceIdBase) {
+    if (!m_ops.setPulseDefaultSink) {
+      return;
+    }
+    if (!m_ops.setPulseDefaultSink(id - freebsd_oss::kPulseSinkIdBase, sink->name)) {
+      kLog.warn("failed to switch PulseAudio default sink to {}", sink->name);
+      return;
+    }
+    refreshAfterControlChange();
     return;
   }
   const auto unit = freebsd_oss::sinkUnitFromNodeId(id);
@@ -460,71 +1056,205 @@ void FreebsdOssAudioImpl::setDefaultSink(std::uint32_t id) {
     kLog.warn("failed to switch hw.snd.default_unit to pcm{}", *unit);
     return;
   }
-  refreshFromOps(true);
+  refreshAfterControlChange();
 }
 
-void FreebsdOssAudioImpl::setSourceVolume(std::uint32_t id, float volume) {
-  if (!std::isfinite(volume) || findSource(id) == nullptr) {
-    return;
+std::optional<float> FreebsdOssAudioImpl::applySourceVolume(std::uint32_t id, float volume) {
+  const AudioNode* source = findSource(id);
+  if (!std::isfinite(volume) || source == nullptr) {
+    return std::nullopt;
+  }
+  if (id >= freebsd_oss::kPulseSourceIdBase && id < freebsd_oss::kPulseStreamIdBase) {
+    if (!m_ops.setPulseSourceVolume) {
+      return std::nullopt;
+    }
+    const float clamped = std::clamp(volume, 0.0F, 1.5F);
+    if (!m_ops.setPulseSourceVolume(id - freebsd_oss::kPulseSourceIdBase, source->name, clamped)) {
+      kLog.warn("failed to set PulseAudio source volume on {}", source->name);
+      return std::nullopt;
+    }
+    refreshAfterControlChange();
+    return clamped;
   }
   const auto unit = freebsd_oss::sourceUnitFromNodeId(id);
   if (!unit.has_value() || !m_ops.setRecVolume) {
-    return;
+    return std::nullopt;
   }
   const float clamped = std::clamp(volume, 0.0F, 1.0F);
   if (!m_ops.setRecVolume(*unit, clamped)) {
     kLog.warn("failed to set capture volume on pcm{}", *unit);
-    return;
+    return std::nullopt;
   }
-  refreshFromOps(true);
+  refreshAfterControlChange();
+  return clamped;
 }
 
-void FreebsdOssAudioImpl::setSourceMuted(std::uint32_t id, bool muted) {
-  if (findSource(id) == nullptr) {
-    return;
+void FreebsdOssAudioImpl::setSourceVolume(std::uint32_t id, float volume) {
+  const std::optional<float> applied = applySourceVolume(id, volume);
+  if (applied.has_value() && id == m_state.defaultSourceId && m_state.defaultSourceId != 0U) {
+    emitVolumePreview(true, id, *applied);
+  }
+}
+
+bool FreebsdOssAudioImpl::applySourceMuted(std::uint32_t id, bool muted) {
+  const AudioNode* source = findSource(id);
+  if (source == nullptr) {
+    return false;
+  }
+  if (id >= freebsd_oss::kPulseSourceIdBase && id < freebsd_oss::kPulseStreamIdBase) {
+    if (!m_ops.setPulseSourceMuted) {
+      return false;
+    }
+    if (!m_ops.setPulseSourceMuted(id - freebsd_oss::kPulseSourceIdBase, source->name, muted)) {
+      kLog.warn("failed to set PulseAudio source mute on {}", source->name);
+      return false;
+    }
+    refreshAfterControlChange();
+    return true;
   }
   const auto unit = freebsd_oss::sourceUnitFromNodeId(id);
   if (!unit.has_value() || !m_ops.setRecMuted) {
-    return;
+    return false;
   }
   if (!m_ops.setRecMuted(*unit, muted)) {
     kLog.warn("failed to set capture mute on pcm{}", *unit);
+    return false;
+  }
+  refreshAfterControlChange();
+  return true;
+}
+
+void FreebsdOssAudioImpl::setSourceMuted(std::uint32_t id, bool muted) {
+  const AudioNode* source = findSource(id);
+  if (source == nullptr) {
     return;
   }
-  refreshFromOps(true);
+  const bool beforeMuted = source->muted;
+  if (!applySourceMuted(id, muted)) {
+    return;
+  }
+  if (beforeMuted != muted && id == m_state.defaultSourceId && m_state.defaultSourceId != 0U) {
+    const AudioNode* updated = findSource(id);
+    if (updated != nullptr) {
+      emitVolumePreview(true, id, updated->volume);
+    }
+  }
 }
 
 void FreebsdOssAudioImpl::setDefaultSource(std::uint32_t id) {
+  const AudioNode* source = findSource(id);
+  if (source == nullptr) {
+    return;
+  }
+  if (id >= freebsd_oss::kPulseSourceIdBase && id < freebsd_oss::kPulseStreamIdBase) {
+    if (!m_ops.setPulseDefaultSource) {
+      return;
+    }
+    if (!m_ops.setPulseDefaultSource(id - freebsd_oss::kPulseSourceIdBase, source->name)) {
+      kLog.warn("failed to switch PulseAudio default source to {}", source->name);
+      return;
+    }
+    refreshAfterControlChange();
+    return;
+  }
   const auto unit = freebsd_oss::sourceUnitFromNodeId(id);
-  if (!unit.has_value() || findSource(id) == nullptr) {
+  if (!unit.has_value()) {
     return;
   }
   m_selectedSourceUnit = unit;
-  refreshFromOps(true);
+  refreshAfterControlChange();
+}
+
+void FreebsdOssAudioImpl::setProgramOutputVolume(std::uint32_t id, float volume) {
+  if (!std::isfinite(volume) || id < freebsd_oss::kPulseStreamIdBase || findProgramOutput(id) == nullptr) {
+    return;
+  }
+  if (!m_ops.setPulseStreamVolume) {
+    return;
+  }
+  if (!m_ops.setPulseStreamVolume(id - freebsd_oss::kPulseStreamIdBase, std::clamp(volume, 0.0F, 1.5F))) {
+    return;
+  }
+  refreshAfterControlChange();
+}
+
+void FreebsdOssAudioImpl::setProgramOutputMuted(std::uint32_t id, bool muted) {
+  if (id < freebsd_oss::kPulseStreamIdBase || findProgramOutput(id) == nullptr || !m_ops.setPulseStreamMuted) {
+    return;
+  }
+  if (!m_ops.setPulseStreamMuted(id - freebsd_oss::kPulseStreamIdBase, muted)) {
+    return;
+  }
+  refreshAfterControlChange();
+}
+
+void FreebsdOssAudioImpl::moveProgramOutput(std::uint32_t programStreamId, std::uint32_t targetSinkId) {
+  if (programStreamId < freebsd_oss::kPulseStreamIdBase
+      || findProgramOutput(programStreamId) == nullptr
+      || !m_ops.movePulseStream) {
+    return;
+  }
+  const AudioNode* targetSink = (targetSinkId == 0U) ? defaultSink() : findSink(targetSinkId);
+  if (targetSink == nullptr || targetSink->id < freebsd_oss::kPulseSinkIdBase) {
+    return;
+  }
+  if (!m_ops.movePulseStream(
+          programStreamId - freebsd_oss::kPulseStreamIdBase, targetSink->id - freebsd_oss::kPulseSinkIdBase,
+          targetSink->name
+      )) {
+    return;
+  }
+  refreshAfterControlChange();
 }
 
 void FreebsdOssAudioImpl::setVolume(float volume) {
-  if (const AudioNode* sink = defaultSink(); sink != nullptr) {
-    setSinkVolume(sink->id, volume);
+  const AudioNode* sink = defaultSink();
+  if (sink == nullptr) {
+    return;
+  }
+  const std::uint32_t sinkId = sink->id;
+  if (const std::optional<float> applied = applySinkVolume(sinkId, volume); applied.has_value()) {
+    emitVolumePreview(false, sinkId, *applied);
   }
 }
 
 void FreebsdOssAudioImpl::setMuted(bool muted) {
-  if (const AudioNode* sink = defaultSink(); sink != nullptr) {
-    setSinkMuted(sink->id, muted);
+  const AudioNode* sink = defaultSink();
+  if (sink == nullptr) {
+    return;
   }
+  const std::uint32_t sinkId = sink->id;
+  const float fallbackVolume = sink->volume;
+  if (!applySinkMuted(sinkId, muted)) {
+    return;
+  }
+  const AudioNode* updated = findSink(sinkId);
+  emitVolumePreview(false, sinkId, updated != nullptr ? updated->volume : fallbackVolume);
 }
 
 void FreebsdOssAudioImpl::setMicVolume(float volume) {
-  if (const AudioNode* source = defaultSource(); source != nullptr) {
-    setSourceVolume(source->id, volume);
+  const AudioNode* source = defaultSource();
+  if (source == nullptr) {
+    return;
+  }
+  const std::uint32_t sourceId = source->id;
+  if (const std::optional<float> applied = applySourceVolume(sourceId, volume); applied.has_value()) {
+    emitVolumePreview(true, sourceId, *applied);
   }
 }
 
 void FreebsdOssAudioImpl::setMicMuted(bool muted) {
-  if (const AudioNode* source = defaultSource(); source != nullptr) {
-    setSourceMuted(source->id, muted);
+  const AudioNode* source = defaultSource();
+  if (source == nullptr) {
+    return;
   }
+  const std::uint32_t sourceId = source->id;
+  const float fallbackVolume = source->volume;
+  if (!applySourceMuted(sourceId, muted)) {
+    return;
+  }
+  const AudioNode* updated = findSource(sourceId);
+  emitVolumePreview(true, sourceId, updated != nullptr ? updated->volume : fallbackVolume);
 }
 
 void FreebsdOssAudioImpl::emitVolumePreview(bool isInput, std::uint32_t id, float volume) const {
@@ -533,7 +1263,7 @@ void FreebsdOssAudioImpl::emitVolumePreview(bool isInput, std::uint32_t id, floa
   }
   const AudioNode* node = isInput ? findSource(id) : findSink(id);
   const bool muted = node != nullptr ? node->muted : false;
-  m_volumePreviewCallback(isInput, id, std::clamp(volume, 0.0F, 1.0F), muted);
+  m_volumePreviewCallback(isInput, id, std::clamp(volume, 0.0F, 1.5F), muted);
 }
 
 float FreebsdOssAudioImpl::relativeAdjustTarget(
@@ -559,8 +1289,16 @@ float FreebsdOssAudioImpl::relativeAdjustTarget(
 }
 
 void FreebsdOssAudioImpl::registerIpc(IpcService& ipc, const ConfigService& config) {
-  // OSS hardware mixer scales linearly to [0, 1].
-  const auto maxVolume = [&config] { return std::min(1.0F, maxAudioVolume(config.config().audio)); };
+  // OSS hardware mixers scale linearly to [0, 1]; PulseAudio sinks/sources honor configured overdrive.
+  const auto maxVolumeForNode = [&config](const AudioNode* node) {
+    const float cfgMax = maxAudioVolume(config.config().audio);
+    if (node != nullptr && node->id >= freebsd_oss::kPulseSinkIdBase) {
+      return cfgMax;
+    }
+    return std::min(1.0F, cfgMax);
+  };
+  const auto maxVolume = [this, maxVolumeForNode] { return maxVolumeForNode(defaultSink()); };
+  const auto maxMicVolume = [this, maxVolumeForNode] { return maxVolumeForNode(defaultSource()); };
   const auto* parseVolumeValueError =
       "error: invalid volume value (use percent like 65 or 65%, or normalized like 0.65)\n";
   const auto* parseVolumeStepError = "error: invalid volume step (use percent like 5 or 5%, or normalized like 0.05)\n";
@@ -635,7 +1373,7 @@ void FreebsdOssAudioImpl::registerIpc(IpcService& ipc, const ConfigService& conf
 
   ipc.bind(
       noctalia::cli::msg::micVolumeSet,
-      [this, maxVolume, parseVolumeValueError](const std::string& args) -> std::string {
+      [this, maxMicVolume, parseVolumeValueError](const std::string& args) -> std::string {
         const auto parts = noctalia::ipc::splitWords(args);
         if (parts.size() != 1) {
           return "error: mic-volume-set requires <value>\n";
@@ -644,17 +1382,18 @@ void FreebsdOssAudioImpl::registerIpc(IpcService& ipc, const ConfigService& conf
         if (source == nullptr) {
           return "error: no default input\n";
         }
-        const auto amount = noctalia::ipc::parseNormalizedOrPercent(parts[0], maxVolume() * 100.0F);
+        const auto amount = noctalia::ipc::parseNormalizedOrPercent(parts[0], maxMicVolume() * 100.0F);
         if (!amount.has_value()) {
           return parseVolumeValueError;
         }
-        setMicVolume(std::clamp(*amount, 0.0F, maxVolume()));
+        setMicVolume(std::clamp(*amount, 0.0F, maxMicVolume()));
         return "ok\n";
       }
   );
 
   ipc.bind(
-      noctalia::cli::msg::micVolumeUp, [this, maxVolume, parseVolumeStepError](const std::string& args) -> std::string {
+      noctalia::cli::msg::micVolumeUp,
+      [this, maxMicVolume, parseVolumeStepError](const std::string& args) -> std::string {
         const auto parts = noctalia::ipc::splitWords(args);
         if (parts.size() > 1) {
           return "error: mic-volume-up accepts at most one optional [step]\n";
@@ -664,18 +1403,18 @@ void FreebsdOssAudioImpl::registerIpc(IpcService& ipc, const ConfigService& conf
           return "error: no default input\n";
         }
         const auto step = parts.empty() ? std::optional<float>(kVolumeStepDefault)
-                                        : noctalia::ipc::parseNormalizedOrPercent(parts[0], maxVolume() * 100.0F);
+                                        : noctalia::ipc::parseNormalizedOrPercent(parts[0], maxMicVolume() * 100.0F);
         if (!step.has_value()) {
           return parseVolumeStepError;
         }
-        setMicVolume(relativeAdjustTarget(3, *step, 1.0F, source->volume, maxVolume()));
+        setMicVolume(relativeAdjustTarget(3, *step, 1.0F, source->volume, maxMicVolume()));
         return "ok\n";
       }
   );
 
   ipc.bind(
       noctalia::cli::msg::micVolumeDown,
-      [this, maxVolume, parseVolumeStepError](const std::string& args) -> std::string {
+      [this, maxMicVolume, parseVolumeStepError](const std::string& args) -> std::string {
         const auto parts = noctalia::ipc::splitWords(args);
         if (parts.size() > 1) {
           return "error: mic-volume-down accepts at most one optional [step]\n";
@@ -685,11 +1424,11 @@ void FreebsdOssAudioImpl::registerIpc(IpcService& ipc, const ConfigService& conf
           return "error: no default input\n";
         }
         const auto step = parts.empty() ? std::optional<float>(kVolumeStepDefault)
-                                        : noctalia::ipc::parseNormalizedOrPercent(parts[0], maxVolume() * 100.0F);
+                                        : noctalia::ipc::parseNormalizedOrPercent(parts[0], maxMicVolume() * 100.0F);
         if (!step.has_value()) {
           return parseVolumeStepError;
         }
-        setMicVolume(relativeAdjustTarget(4, *step, -1.0F, source->volume, maxVolume()));
+        setMicVolume(relativeAdjustTarget(4, *step, -1.0F, source->volume, maxMicVolume()));
         return "ok\n";
       }
   );
