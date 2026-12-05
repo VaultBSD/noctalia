@@ -81,6 +81,7 @@
 #include "system/distro_info.h"
 #include "system/easyeffects_service.h"
 #include "system/keyboard_backlight_service.h"
+#include "system/kwallet_service.h"
 #include "system/process.h"
 #include "system/system_monitor_service.h"
 #include "ui/controls/input.h"
@@ -96,6 +97,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 
@@ -404,6 +406,19 @@ void Application::retrySecretServiceConsumers(bool defaultCollectionUnlocked) {
 
 bool Application::likelySupportsInSessionPolkit() const noexcept {
   return polkit_session::likelySupportsInSessionPolkitAgent(m_logindService != nullptr);
+}
+
+void Application::syncKwalletAutostart() {
+  const bool enabled = m_configService.config().shell.kwalletAutostart;
+  if (!enabled) {
+    m_kwalletAutostartActive = false;
+    return;
+  }
+  if (m_kwalletAutostartActive) {
+    return;
+  }
+  m_kwalletAutostartActive = true;
+  std::thread([] { (void)noctalia::kwallet::startKwalletSession(); }).detach();
 }
 
 void Application::syncPolkitAgent() {
@@ -1992,6 +2007,9 @@ void Application::initSessionBusServices() {
 
     m_compositorPlatform.startKdeActiveWindow(*m_bus);
   }
+
+  syncKwalletAutostart();
+  m_configService.addReloadCallback([this] { syncKwalletAutostart(); }, "kwallet-autostart");
 
   m_locationService.initialize();
   m_weatherService.initialize();

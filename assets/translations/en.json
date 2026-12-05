@@ -2687,6 +2687,10 @@
           "description": "Lock the session before sleep (lid close, systemctl suspend, hibernate); Lock & Suspend actions still lock first",
           "label": "Lock Before Suspend"
         },
+        "lock-kwallet-on-lock": {
+          "description": "Close and lock open KWallet collections when the screen locks",
+          "label": "Lock KWallet When Screen Locks"
+        },
         "monitors": {
           "description": "Choose which monitors show the lock screen; leave empty to show on all monitors",
           "label": "Monitors"
@@ -2706,6 +2710,10 @@
         "transitions": {
           "description": "Effects available when locking and unlocking (one is picked at random)",
           "label": "Transition Effects"
+        },
+        "unlock-kwallet": {
+          "description": "Automatically unlock your Blowfish KWallet using the lock screen password",
+          "label": "Unlock KWallet on Screen Unlock"
         },
         "wallpaper": {
           "description": "Custom image for the lock screen background; leave empty to use the desktop wallpaper",
@@ -3548,6 +3556,10 @@
         "keyboard-layout-custom-labels": {
           "description": "Map keyboard layout names to labels used throughout the shell",
           "label": "Keyboard Layout Labels"
+        },
+        "kwallet-autostart": {
+          "description": "Start KWallet (ksecretd / kwalletd6) with the session and forward PAM login credentials if available",
+          "label": "Autostart KWallet"
         },
         "launch-apps-as-systemd-services": {
           "description": "Launches applications in separate systemd services so they don't share Noctalia's cgroup",

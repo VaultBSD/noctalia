@@ -49,6 +49,7 @@ public:
       std::function<void()> onLocked, std::function<void()> onUnlocked, std::function<void()> onLockAborted,
       std::function<void()> onReadyForSleep
   );
+  void setKwalletUnlockedHook(std::function<void()> onKwalletUnlocked);
   void setLoginBoxServices(
       SessionActionRunner* sessionActions, MprisService* mpris, const WeatherService* weather, HttpClient* httpClient
   );
@@ -146,7 +147,7 @@ private:
   void cycleKeyboardLayout();
   void handlePasswordEdited(const std::string& value);
   void tryAuthenticate();
-  void handleAuthResult(std::uint64_t generation, const PamAuthenticator::Result& result);
+  void handleAuthResult(std::uint64_t generation, const PamAuthenticator::Result& result, bool kwalletUnlocked = false);
   void invalidatePendingAuthentication();
   void startFingerprint();
   void stopFingerprint();
@@ -197,6 +198,7 @@ private:
   bool m_outputPowerOffQueued = false;
   std::function<void()> m_onSessionLocked;
   std::function<void()> m_onSessionUnlocked;
+  std::function<void()> m_onKwalletUnlocked;
   std::function<void()> m_onLockAborted;
   std::function<void()> m_onReadyForSleep;
   std::shared_ptr<void> m_aliveGuard = std::make_shared<int>(0);

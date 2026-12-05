@@ -22,6 +22,7 @@
 #include "shell/wallpaper/wallpaper_geometry.h"
 #include "shell/wayland/capture_globals.h"
 #include "shell/wayland/shell_globals.h"
+#include "system/kwallet_service.h"
 #include "ui/palette.h"
 #include "wayland/wayland_connection.h"
 #include "wayland/wayland_seat.h"
@@ -151,6 +152,10 @@ void LockScreen::setSessionHooks(
   m_onSessionUnlocked = std::move(onUnlocked);
   m_onLockAborted = std::move(onLockAborted);
   m_onReadyForSleep = std::move(onReadyForSleep);
+}
+
+void LockScreen::setKwalletUnlockedHook(std::function<void()> onKwalletUnlocked) {
+  m_onKwalletUnlocked = std::move(onKwalletUnlocked);
 }
 
 void LockScreen::setLoginBoxServices(
@@ -1490,6 +1495,7 @@ void LockScreen::tryAuthenticate() {
   m_statusIsError = false;
   updatePromptOnSurfaces();
 
+  const bool unlockKwallet = m_configService != nullptr && m_configService->config().lockscreen.unlockKwallet;
   const PamAuthenticator authenticator = m_authenticator;
   // PAM runs in noctalia-pam-helper against the service set at build time
   // (-Dpam_service, "login" by default). If fingerprint is enabled, strip
@@ -1500,15 +1506,32 @@ void LockScreen::tryAuthenticate() {
       .userUnavailable = i18n::tr("auth.pam.user-unavailable"),
       .authenticationFailed = i18n::tr("auth.pam.authentication-failed"),
   };
-  std::thread([this, generation, password = std::move(password), authenticator,
-               pamMessages = std::move(pamMessages)] mutable {
+  const std::weak_ptr<void> guard = m_aliveGuard;
+  std::thread([this, guard, generation, password = std::move(password), authenticator,
+               pamMessages = std::move(pamMessages), unlockKwallet] mutable {
+    struct PasswordGuard {
+      std::string& value;
+      ~PasswordGuard() { LockScreen::clearSensitiveString(value); }
+    } passwordGuard{password};
+
     const auto result = authenticator.authenticateCurrentUser(password, pamMessages);
+    bool kwalletUnlocked = false;
+    if (result.success && unlockKwallet && !password.empty()) {
+      kwalletUnlocked = noctalia::kwallet::unlockKwalletWithPassword(password);
+    }
     clearSensitiveString(password);
-    DeferredCall::callLater([this, generation, result] { handleAuthResult(generation, result); });
+    DeferredCall::callLater([this, guard, generation, result, kwalletUnlocked] {
+      if (guard.expired()) {
+        return;
+      }
+      handleAuthResult(generation, result, kwalletUnlocked);
+    });
   }).detach();
 }
 
-void LockScreen::handleAuthResult(std::uint64_t generation, const PamAuthenticator::Result& result) {
+void LockScreen::handleAuthResult(
+    std::uint64_t generation, const PamAuthenticator::Result& result, bool kwalletUnlocked
+) {
   if (generation != m_authGeneration || !m_locked) {
     return;
   }
@@ -1516,6 +1539,9 @@ void LockScreen::handleAuthResult(std::uint64_t generation, const PamAuthenticat
   m_authenticating = false;
 
   if (result.success) {
+    if (kwalletUnlocked && m_onKwalletUnlocked) {
+      m_onKwalletUnlocked();
+    }
     m_status = i18n::tr("lockscreen.unlocked");
     m_statusIsError = false;
     updatePromptOnSurfaces();
