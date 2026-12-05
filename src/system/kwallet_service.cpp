@@ -275,8 +275,9 @@ namespace noctalia::kwallet {
       return true;
     }
 
-    [[nodiscard]] bool
-    spawnKwalletPamLogin(const std::filesystem::path& daemonPath, int readFd, int listenFd) noexcept {
+    [[nodiscard]] bool spawnKwalletPamLogin(
+        const std::filesystem::path& daemonPath, int readFd, int listenFd, std::string_view pamSocketPath
+    ) {
       int execStatusPipe[2] = {-1, -1};
       if (::pipe2(execStatusPipe, O_CLOEXEC) != 0) {
         return false;
@@ -285,6 +286,24 @@ namespace noctalia::kwallet {
       ScopedFd statusWrite(execStatusPipe[1]);
 
       const std::string daemonStr = daemonPath.string();
+      std::vector<std::string> envStorage;
+      if (::environ != nullptr) {
+        for (std::size_t i = 0; ::environ[i] != nullptr; ++i) {
+          const std::string_view entry(::environ[i]);
+          if (entry.starts_with("PAM_KWALLET5_LOGIN=")) {
+            continue;
+          }
+          envStorage.emplace_back(entry);
+        }
+      }
+      envStorage.push_back(std::string("PAM_KWALLET5_LOGIN=") + std::string(pamSocketPath));
+      std::vector<char*> envp;
+      envp.reserve(envStorage.size() + 1);
+      for (auto& item : envStorage) {
+        envp.push_back(item.data());
+      }
+      envp.push_back(nullptr);
+
       const long rawMaxFd = ::sysconf(_SC_OPEN_MAX);
       const long maxFd = std::clamp<long>(rawMaxFd > 0 ? rawMaxFd : 1024L, 256L, 65536L);
 
@@ -380,7 +399,7 @@ namespace noctalia::kwallet {
       char arg3[] = "4";
       char* const argv[] = {arg0Buf, arg1, arg2, arg3, nullptr};
 
-      ::execv(daemonStr.c_str(), argv);
+      ::execve(daemonStr.c_str(), argv, envp.data());
       const int err = errno;
       writePipeOrIgnore(5, &err, sizeof(err));
       ::close(5);
@@ -844,7 +863,7 @@ namespace noctalia::kwallet {
     auto hash = deriveKwalletPbkdf2Sha512(password, *salt);
     ScopeGuard wipeHash([&] noexcept { sodium_memzero(hash.data(), hash.size()); });
 
-    if (!spawnKwalletPamLogin(*daemonPath, hashRead.get(), listenFd.get())) {
+    if (!spawnKwalletPamLogin(*daemonPath, hashRead.get(), listenFd.get(), socketPath)) {
       return false;
     }
 

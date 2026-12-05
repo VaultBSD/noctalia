@@ -1,6 +1,7 @@
 #include "system/kwallet_service.h"
 #include "tests/test_check.h"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <charconv>
@@ -129,6 +130,11 @@ namespace {
       for (int i = 1; i < argc; ++i) {
         argvFile << argv[i] << '\n';
       }
+    }
+
+    if (const char* pamSocketEnv = std::getenv("PAM_KWALLET5_LOGIN"); pamSocketEnv != nullptr) {
+      std::ofstream pamSocketFile(outDir / "pam_socket.txt", std::ios::trunc);
+      pamSocketFile << pamSocketEnv;
     }
 
     std::array<std::uint8_t, noctalia::kwallet::kKwalletKeySize> hash{};
@@ -405,6 +411,7 @@ namespace {
 
     ::setenv("NOCTALIA_KWALLET_MOCK_OUT_DIR", outDir.c_str(), 1);
     ::setenv("NOCTALIA_KWALLET_MOCK_MODE", "ok", 1);
+    ::unsetenv("PAM_KWALLET5_LOGIN");
 
     noctalia::kwallet::KwalletUnlockOptions opts;
     opts.daemonPath = selfExe;
@@ -421,6 +428,10 @@ namespace {
     };
 
     TEST_CHECK(noctalia::kwallet::unlockKwalletWithPassword("correct horse battery staple", opts));
+    TEST_CHECK(std::getenv("PAM_KWALLET5_LOGIN") == nullptr);
+    const std::string recordedPamSocket = readTextFile(outDir / "pam_socket.txt");
+    TEST_CHECK(recordedPamSocket.starts_with((runtimeDir / "noctalia-kwallet" / "pam-").string()));
+    TEST_CHECK(recordedPamSocket.ends_with(".sock"));
     TEST_CHECK(readTextFile(outDir / "argv.txt") == "--pam-login\n3\n4\n");
     const auto receivedHash = readBinaryFile(outDir / "hash.bin");
     TEST_CHECK(receivedHash.size() == expectedHash.size());
