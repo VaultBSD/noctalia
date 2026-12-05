@@ -52,6 +52,7 @@
 #include "shell/wayland/shell_globals.h"
 #include "system/brightness_service.h"
 #include "system/easyeffects_service.h"
+#include "system/kwallet_service.h"
 #include "ui/app_icon_colorization.h"
 #include "ui/controls/context_menu_popup.h"
 #include "ui/style.h"
@@ -61,6 +62,7 @@
 #include <cstdint>
 #include <optional>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 namespace {
@@ -369,6 +371,9 @@ void Application::initLockScreenAndSession() {
         if (m_screenSaverService != nullptr) {
           m_screenSaverService->emitActiveChanged(true);
         }
+        if (m_configService.config().lockscreen.lockKwalletOnLock) {
+          std::thread([] { (void)noctalia::kwallet::lockKwalletOnSessionBus(); }).detach();
+        }
       },
       [this] {
         m_idleGraceOverlay.hide();
@@ -397,6 +402,12 @@ void Application::initLockScreenAndSession() {
       },
       [this] { releaseSleepDelayInhibitIfPending(); }
   );
+  m_lockScreen.setKwalletUnlockedHook([this] {
+    m_storageKeyAutoRetried = false;
+    m_calendarCredentialAutoRetried = false;
+    m_secretStore.retryAvailabilityCheck();
+    retrySecretServiceConsumers(true);
+  });
   m_compositorPlatform.setOutputPowerChangeCallback([this] { m_lockScreen.onOutputPowerChanged(); });
   if (m_logindService != nullptr) {
     m_logindService->setSessionLockIntegrationEnabled(m_configService.isLockScreenEnabled());

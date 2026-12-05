@@ -236,6 +236,7 @@ private:
   void holdTemplatesForWallpaperChange();
   // Enables the lockscreen DND option when locking and restores the pre-lock state on unlock.
   void syncLockScreenDoNotDisturb();
+  void syncKwalletAutostart();
   void syncPolkitAgent();
   bool likelySupportsInSessionPolkit() const noexcept;
   void syncClipboardService();
@@ -366,6 +367,7 @@ private:
   bool m_secretServiceOwned = false;
   bool m_storageKeyAutoRetried = false;
   bool m_calendarCredentialAutoRetried = false;
+  bool m_kwalletAutostartActive = false;
   std::unique_ptr<PipeWireService> m_pipewireService;
   std::unique_ptr<WirePlumberMixer> m_wirePlumberMixer;
   std::unique_ptr<EasyEffectsService> m_easyEffectsService;

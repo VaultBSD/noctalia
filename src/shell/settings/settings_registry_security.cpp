@@ -45,6 +45,11 @@ namespace settings::registry {
         ToggleSetting{cfg.shell.polkitColorizeIcons}, "authentication application icons colorize tint"
     ));
     entries.push_back(makeEntry(
+        SettingsSection::Security, "authentication", tr("settings.schema.shell.kwallet-autostart.label"),
+        tr("settings.schema.shell.kwallet-autostart.description"), {"shell", "kwallet_autostart"},
+        ToggleSetting{cfg.shell.kwalletAutostart}, "kwallet ksecretd keyring secret service autostart pam"
+    ));
+    entries.push_back(makeEntry(
         SettingsSection::Security, "authentication", tr("settings.schema.shell.password-style.label"),
         tr("settings.schema.shell.password-style.description"), {"shell", "password_style"},
         asSegmented(enumSelect(kPasswordMaskStyles, cfg.shell.passwordMaskStyle)), "polkit lock mask"
@@ -120,6 +125,24 @@ namespace settings::registry {
           "lock screen monitor output connector"
       );
       e.visibleWhen = lockscreenOn;
+      entries.push_back(std::move(e));
+    }
+    {
+      auto e = makeEntry(
+          SettingsSection::LockScreen, "general", tr("settings.schema.lockscreen.unlock-kwallet.label"),
+          tr("settings.schema.lockscreen.unlock-kwallet.description"), {"lockscreen", "unlock_kwallet"},
+          ToggleSetting{cfg.lockscreen.unlockKwallet}, "kwallet ksecretd keyring unlock password secret service"
+      );
+      e.visibleWhen = lockscreenOn;
+      entries.push_back(std::move(e));
+    }
+    {
+      auto e = makeEntry(
+          SettingsSection::LockScreen, "general", tr("settings.schema.lockscreen.lock-kwallet-on-lock.label"),
+          tr("settings.schema.lockscreen.lock-kwallet-on-lock.description"), {"lockscreen", "lock_kwallet_on_lock"},
+          ToggleSetting{cfg.lockscreen.lockKwalletOnLock}, "kwallet ksecretd keyring lock close secret service"
+      );
+      e.visibleWhen = [](const Config& c) { return c.lockscreen.enabled && c.lockscreen.unlockKwallet; };
       entries.push_back(std::move(e));
     }
     {

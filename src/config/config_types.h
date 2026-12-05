@@ -625,6 +625,8 @@ struct LockscreenConfig {
   int gracePeriodSeconds = 0;
   bool fingerprint = true;
   bool allowEmptyPassword = false;
+  bool unlockKwallet = false;
+  bool lockKwalletOnLock = false;
   bool blurredDesktop = false;
   std::vector<LockscreenTransition> transitions = {LockscreenTransition::Fade,    LockscreenTransition::Wipe,
                                                    LockscreenTransition::Disc,    LockscreenTransition::Stripes,
@@ -1360,6 +1362,7 @@ struct ShellConfig {
   bool umbrielOverviewCloseOnLaunchEnabled = false;
   bool polkitAgent = false;
   bool polkitColorizeIcons = false;
+  bool kwalletAutostart = false;
   PasswordMaskStyle passwordMaskStyle = PasswordMaskStyle::CircleFilled;
   /// Readline-style editing shortcuts in every text input (Ctrl+A moves to the start instead of selecting all).
   bool readlineShortcuts = false;
