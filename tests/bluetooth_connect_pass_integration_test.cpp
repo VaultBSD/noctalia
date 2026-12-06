@@ -1,6 +1,8 @@
 #include "core/timer_manager.h"
 #include "dbus/bluetooth/bluetooth_service.h"
 #include "dbus/system_bus.h"
+#include "notification/notification_manager.h"
+#include "notification/notifications.h"
 #include "tests/test_check.h"
 
 #include <algorithm>
@@ -85,6 +87,8 @@ int main() {
   connection->enterEventLoopAsync();
 
   SystemBus bus;
+  NotificationManager notifications;
+  notify::setInstance(&notifications);
   noctalia::platform::ServiceShell<BluezBluetoothImpl> service(bus, nullptr);
   auto pump = [&](std::chrono::milliseconds duration, const std::function<bool()>& done = {}) {
     const auto deadline = std::chrono::steady_clock::now() + duration;
@@ -200,6 +204,47 @@ int main() {
   TEST_CHECK((calls == std::vector<std::string>{devices[0].path, devices[1].path}));
   TEST_CHECK(maxPending == 1);
   TEST_CHECK(!isConnecting(first));
+  // Passive connect-pass misses and passive connect transitions stay silent while connection_notifications is false.
+  TEST_CHECK(notifications.all().empty());
 
+  // Explicit user-initiated Connect() failure ALWAYS emits an error toast even when connection_notifications is false.
+  TEST_CHECK(service.connect(devices[0].path));
+  TEST_CHECK(pump(5s, [&] { return pendingCount() == 1; }));
+  {
+    std::optional<std::pair<std::string, sdbus::Result<>>> reply;
+    {
+      const std::scoped_lock lock(log.mutex);
+      reply.emplace(std::move(log.pending.front()));
+      log.pending.erase(log.pending.begin());
+    }
+    reply->second.returnError(sdbus::Error(sdbus::Error::Name{"org.bluez.Error.NotReady"}, "HCI connection failed"));
+  }
+  TEST_CHECK(pump(5s, [&] { return !isConnecting(devices[0].path) && notifications.all().size() == 1; }));
+  TEST_CHECK(notifications.all().front().urgency == Urgency::Critical);
+  TEST_CHECK(notifications.all().front().body == "HCI connection failed");
+
+  // With connection_notifications enabled, explicit user-initiated Connect() success stays silent while passive
+  // transitions emit info toasts.
+  service.setConnectionNotifications(true);
+  TEST_CHECK(service.connect(devices[0].path));
+  TEST_CHECK(pump(5s, [&] { return pendingCount() == 1; }));
+  {
+    std::optional<std::pair<std::string, sdbus::Result<>>> reply;
+    {
+      const std::scoped_lock lock(log.mutex);
+      reply.emplace(std::move(log.pending.front()));
+      log.pending.erase(log.pending.begin());
+    }
+    setConnected(devices[0]);
+    reply->second.returnResults();
+  }
+  pump(200ms);
+  TEST_CHECK(notifications.all().size() == 1);
+
+  setConnected(devices[2]);
+  TEST_CHECK(pump(5s, [&] { return notifications.all().size() == 2; }));
+  TEST_CHECK(notifications.all().back().urgency == Urgency::Normal);
+
+  notify::setInstance(nullptr);
   connection->leaveEventLoop();
 }

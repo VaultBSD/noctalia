@@ -52,10 +52,7 @@ namespace {
     return std::string(profile);
   }
 
-  void appendA2dpCodecOptions(
-      std::vector<BluetoothAudioCodecOption>& out, std::string_view codec, std::string_view activeCodec,
-      std::string_view activeQuality
-  ) {
+  void appendA2dpCodecOptions(std::vector<BluetoothAudioCodecOption>& out, std::string_view codec) {
     if (codec == "aac") {
       out.push_back({
           .codec = "aac",
@@ -67,13 +64,11 @@ namespace {
           .quality = "medium",
           .label = i18n::tr("control-center.bluetooth.audio-codec-option.aac-balanced"),
       });
-      if (activeCodec == "aac" && activeQuality == "low") {
-        out.push_back({
-            .codec = "aac",
-            .quality = "low",
-            .label = i18n::tr("control-center.bluetooth.audio-codec-option.aac-low"),
-        });
-      }
+      out.push_back({
+          .codec = "aac",
+          .quality = "low",
+          .label = i18n::tr("control-center.bluetooth.audio-codec-option.aac-low"),
+      });
       return;
     }
     if (codec == "sbc") {
@@ -87,13 +82,11 @@ namespace {
           .quality = "medium",
           .label = i18n::tr("control-center.bluetooth.audio-codec-option.sbc-balanced"),
       });
-      if (activeCodec == "sbc" && activeQuality == "low") {
-        out.push_back({
-            .codec = "sbc",
-            .quality = "low",
-            .label = i18n::tr("control-center.bluetooth.audio-codec-option.sbc-low"),
-        });
-      }
+      out.push_back({
+          .codec = "sbc",
+          .quality = "low",
+          .label = i18n::tr("control-center.bluetooth.audio-codec-option.sbc-low"),
+      });
       return;
     }
   }
@@ -166,7 +159,7 @@ std::vector<BluetoothAudioCodecOption> bluetoothAudioCodecOptions(const Bluetoot
       continue;
     }
     if (codec == "aac" || codec == "sbc") {
-      appendA2dpCodecOptions(options, codec, device.activeAudioCodec, device.audioQuality);
+      appendA2dpCodecOptions(options, codec);
     } else if (codec == "msbc") {
       options.push_back({
           .codec = "msbc",

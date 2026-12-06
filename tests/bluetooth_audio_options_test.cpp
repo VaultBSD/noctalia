@@ -45,24 +45,46 @@ int main(int argc, char* argv[]) {
     TEST_CHECK(profiles[2].shortLabel == "Off");
     TEST_CHECK(activeAudioProfileIndex(dev, profiles) == std::optional<std::size_t>{0});
 
+    const auto checkAllSixOptions = [](const std::vector<BluetoothAudioCodecOption>& opts) {
+      TEST_CHECK(opts.size() == 6);
+      TEST_CHECK(opts[0].codec == "aac" && opts[0].quality == "high" && opts[0].label == "AAC (High)");
+      TEST_CHECK(opts[1].codec == "aac" && opts[1].quality == "medium" && opts[1].label == "AAC (Balanced)");
+      TEST_CHECK(opts[2].codec == "aac" && opts[2].quality == "low" && opts[2].label == "AAC (Low)");
+      TEST_CHECK(opts[3].codec == "sbc" && opts[3].quality == "high" && opts[3].label == "SBC (High)");
+      TEST_CHECK(opts[4].codec == "sbc" && opts[4].quality == "medium" && opts[4].label == "SBC (Balanced)");
+      TEST_CHECK(opts[5].codec == "sbc" && opts[5].quality == "low" && opts[5].label == "SBC (Low)");
+    };
+
     const auto codecs = bluetoothAudioCodecOptions(dev);
-    TEST_CHECK(codecs.size() == 4);
-    TEST_CHECK(codecs[0].codec == "aac" && codecs[0].quality == "high" && codecs[0].label == "AAC (High)");
-    TEST_CHECK(codecs[1].codec == "aac" && codecs[1].quality == "medium" && codecs[1].label == "AAC (Balanced)");
-    TEST_CHECK(codecs[2].codec == "sbc" && codecs[2].quality == "high" && codecs[2].label == "SBC (High)");
-    TEST_CHECK(codecs[3].codec == "sbc" && codecs[3].quality == "medium" && codecs[3].label == "SBC (Balanced)");
+    checkAllSixOptions(codecs);
     TEST_CHECK(activeAudioCodecIndex(dev, codecs) == std::optional<std::size_t>{0});
 
-    dev.activeAudioCodec = "sbc";
-    dev.audioQuality = "medium";
-    TEST_CHECK(activeAudioCodecIndex(dev, codecs) == std::optional<std::size_t>{3});
+    // Switching across every codec/quality combination keeps all 6 options available (including "low").
+    struct CodecQualityExpectation {
+      const char* codec;
+      const char* quality;
+      std::size_t expectedIndex;
+    };
+    const CodecQualityExpectation combinations[] = {
+        {"aac", "high", 0}, {"aac", "medium", 1}, {"aac", "low", 2},
+        {"sbc", "high", 3}, {"sbc", "medium", 4}, {"sbc", "low", 5},
+    };
+    for (const auto& combo : combinations) {
+      dev.activeAudioCodec = combo.codec;
+      dev.audioQuality = combo.quality;
+      const auto currentOptions = bluetoothAudioCodecOptions(dev);
+      checkAllSixOptions(currentOptions);
+      TEST_CHECK(activeAudioCodecIndex(dev, currentOptions) == std::optional<std::size_t>{combo.expectedIndex});
+    }
 
+    // Switching from "low" to "medium" (Balanced) preserves both "low" options.
     dev.activeAudioCodec = "aac";
     dev.audioQuality = "low";
-    const auto lowCodecs = bluetoothAudioCodecOptions(dev);
-    TEST_CHECK(lowCodecs.size() == 5);
-    TEST_CHECK(lowCodecs[2].codec == "aac" && lowCodecs[2].quality == "low" && lowCodecs[2].label == "AAC (Low)");
-    TEST_CHECK(activeAudioCodecIndex(dev, lowCodecs) == std::optional<std::size_t>{2});
+    checkAllSixOptions(bluetoothAudioCodecOptions(dev));
+    dev.audioQuality = "medium";
+    const auto afterSwitch = bluetoothAudioCodecOptions(dev);
+    checkAllSixOptions(afterSwitch);
+    TEST_CHECK(activeAudioCodecIndex(dev, afterSwitch) == std::optional<std::size_t>{1});
 
     dev.activeAudioCodec = "aac";
     dev.audioQuality = "high";

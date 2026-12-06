@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -97,4 +98,6 @@ private:
 
   std::string m_lastStructureKey;
   float m_lastListWidth = -1.0F;
+  // Callbacks passed to child rows capture a weak_ptr so they cannot use a destroyed tab.
+  std::shared_ptr<void> m_aliveGuard = std::make_shared<int>(0);
 };

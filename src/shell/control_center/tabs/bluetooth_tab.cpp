@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -151,8 +152,10 @@ namespace {
 
 class BluetoothDeviceRow : public Collapsible {
 public:
-  BluetoothDeviceRow(BluetoothDeviceInfo device, BluetoothService* service, float scale)
-      : m_device(std::move(device)), m_service(service),
+  BluetoothDeviceRow(
+      BluetoothDeviceInfo device, BluetoothService* service, float scale, std::function<void()> beforeConnect = {}
+  )
+      : m_device(std::move(device)), m_service(service), m_beforeConnect(std::move(beforeConnect)),
         m_lastAudioControlFailureCount(service != nullptr ? service->audioControlFailureCount() : 0) {
     applyExpandableRowStyle(*this, scale);
 
@@ -277,13 +280,21 @@ public:
           m_service->disconnectDevice(m_device.path);
           break;
         case DeviceBucket::Paired:
+          if (m_beforeConnect) {
+            m_beforeConnect();
+          }
           m_service->connect(m_device.path);
           break;
         case DeviceBucket::Available:
+          if (m_beforeConnect) {
+            m_beforeConnect();
+          }
           m_service->pair(m_device.path);
           break;
         }
-        PanelManager::instance().refresh();
+        if (auto* manager = PanelManager::current(); manager != nullptr) {
+          manager->refresh();
+        }
       }));
     }
 
@@ -292,7 +303,9 @@ public:
         if (m_service != nullptr) {
           m_service->forget(m_device.path);
         }
-        PanelManager::instance().refresh();
+        if (auto* manager = PanelManager::current(); manager != nullptr) {
+          manager->refresh();
+        }
       }));
     }
 
@@ -488,6 +501,7 @@ private:
 
   BluetoothDeviceInfo m_device;
   BluetoothService* m_service = nullptr;
+  std::function<void()> m_beforeConnect;
   std::uint64_t m_lastAudioControlFailureCount = 0;
   Spinner* m_connectingSpinner = nullptr;
   Label* m_batteryValue = nullptr;
@@ -1200,7 +1214,12 @@ void BluetoothTab::rebuildDeviceList(Renderer& renderer) {
       currentBucket = bucket;
       first = false;
     }
-    auto row = std::make_unique<BluetoothDeviceRow>(device, m_service, scale);
+    const std::weak_ptr<void> aliveGuard = m_aliveGuard;
+    auto row = std::make_unique<BluetoothDeviceRow>(device, m_service, scale, [this, aliveGuard] {
+      if (!aliveGuard.expired()) {
+        stopRequestedDiscovery();
+      }
+    });
     auto* rowPtr = row.get();
     bucketCard->addChild(std::move(row));
     rowPtr->setExpandedImmediate(expandedPaths.contains(device.path));

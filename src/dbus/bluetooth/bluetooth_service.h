@@ -101,8 +101,8 @@ public:
 
   // [bluetooth].connect_when_enabled; disabling cancels a queued or running connect pass.
   void setConnectWhenEnabled(bool enabled);
-  // [bluetooth].connection_notifications; when false, device connect/disconnect transitions and failed
-  // connects stay silent.
+  // [bluetooth].connection_notifications; when false, passive device connect/disconnect transitions
+  // stay silent while explicit user-initiated connect failures still notify.
   void setConnectionNotifications(bool enabled);
 
 private:

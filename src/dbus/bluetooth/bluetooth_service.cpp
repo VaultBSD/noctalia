@@ -834,7 +834,7 @@ bool BluezBluetoothImpl::dispatchConnect(const std::string& devicePath, std::fun
             const bool local = m_localDeviceRequests.erase(devicePath) > 0;
             if (auto* dev = findDevice(devicePath)) {
               dev->connecting = false;
-              if (local && m_connectionNotifications) {
+              if (local) {
                 notify::error(
                     i18n::tr("notifications.internal.bluetooth"),
                     i18n::tr("notifications.internal.bluetooth-connect-failed-title", "device", dev->alias),
