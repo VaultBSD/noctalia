@@ -533,6 +533,7 @@ FreebsdBluetoothAudioRouter::makeTargetRoute(const BluetoothDeviceInfo* dev) {
               .devicePath = dev->path,
               .profile = dev->activeAudioProfile,
               .dspDevice = dev->audioDspDevice,
+              .codec = dev->activeAudioCodec,
           },
       .device = *dev,
   };
@@ -554,7 +555,7 @@ void FreebsdBluetoothAudioRouter::syncDevices(std::span<const BluetoothDeviceInf
   }
 
   if (m_pendingTransition) {
-    if (nextTarget.has_value() && m_pendingRouteKey.has_value() && nextTarget->key == *m_pendingRouteKey) {
+    if (nextTarget.has_value() && m_pendingRouteKey.has_value() && nextTarget->key.sameEndpoint(*m_pendingRouteKey)) {
       m_lastTargetSnapshot = std::move(nextTarget);
       return;
     }
@@ -834,14 +835,28 @@ void FreebsdBluetoothAudioRouter::reconcileTarget(const std::optional<TargetRout
     }
   }
 
-  if (btModules.size() == 1U
+  const bool externalCodecChange = m_attachedRoute.has_value()
+      && m_attachedRoute->devicePath == nextTarget->key.devicePath
+      && m_attachedRoute->profile == "a2dp_sink"
+      && nextTarget->key.profile == "a2dp_sink"
+      && !m_attachedRoute->codec.empty()
+      && !nextTarget->key.codec.empty()
+      && m_attachedRoute->codec != nextTarget->key.codec;
+
+  if (!externalCodecChange
+      && btModules.size() == 1U
       && freebsd_bt_audio::moduleMatchesTarget(*btModules[0], nextTarget->key.profile, nextTarget->key.dspDevice)) {
     // Already loaded with matching device & mode (e.g. by bsdbluez-applet): do not unload/reload.
     m_needSettleOnNextAttach = false;
     saveNonBtDefaults(snap);
-    const bool transitioningOntoRoute = !m_attachedRoute.has_value() || *m_attachedRoute != nextTarget->key;
+    RouteKey effectiveRoute = nextTarget->key;
+    if (effectiveRoute.codec.empty() && m_attachedRoute.has_value() && m_attachedRoute->sameEndpoint(nextTarget->key)) {
+      // Preserve last known codec across transient empty updates so "aac" -> "" -> "sbc" still reloads.
+      effectiveRoute.codec = m_attachedRoute->codec;
+    }
+    const bool transitioningOntoRoute = !m_attachedRoute.has_value() || *m_attachedRoute != effectiveRoute;
     const bool changed = routeStreamsToBt(snap, nextTarget->key.profile, transitioningOntoRoute);
-    m_attachedRoute = nextTarget->key;
+    m_attachedRoute = std::move(effectiveRoute);
     if (changed && m_ops.onTopologyChanged) {
       m_ops.onTopologyChanged();
     }
@@ -851,6 +866,8 @@ void FreebsdBluetoothAudioRouter::reconcileTarget(const std::optional<TargetRout
   saveNonBtDefaults(snap);
   if (!btModules.empty()) {
     (void)detachAndRestore(snap, false);
+    m_needSettleOnNextAttach = true;
+  } else if (externalCodecChange) {
     m_needSettleOnNextAttach = true;
   }
   m_attachedRoute.reset();

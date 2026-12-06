@@ -478,6 +478,129 @@ namespace {
     TEST_CHECK(harness.snap.sinkInputs[0].targetIndex == 12U);
   }
 
+  void testExternalCodecSwitchWithModulePresent() {
+    MockPulseHarness harness;
+    FreebsdBluetoothAudioRouter router(harness.ops());
+
+    auto dev = makeBtDevice("a2dp_sink", "/dev/dsp.bta2dp", 44100U, 2U);
+    dev.activeAudioCodec = "sbc";
+    router.syncDevices(std::vector<BluetoothDeviceInfo>{dev});
+    TEST_CHECK(harness.snap.modules.size() == 1U);
+    TEST_CHECK(harness.snap.modules[0].parsedOssArgs.rate == "44100");
+    const std::uint32_t oldModIdx = harness.snap.modules[0].index;
+
+    // External Audio1.SetCodec("aac", "high") while old module-oss is still loaded.
+    harness.commands.clear();
+    harness.dspAccessible = false;
+    dev.activeAudioCodec = "aac";
+    dev.audioSampleRate = 48000U;
+    router.syncDevices(std::vector<BluetoothDeviceInfo>{dev});
+
+    TEST_CHECK(harness.commands.size() == 3U);
+    TEST_CHECK(harness.commands[0] == (std::vector<std::string>{"pactl", "move-sink-input", "7", "oss_output.dsp3"}));
+    TEST_CHECK(harness.commands[1] == (std::vector<std::string>{"pactl", "set-default-sink", "oss_output.dsp3"}));
+    TEST_CHECK(harness.commands[2] == (std::vector<std::string>{"pactl", "unload-module", std::to_string(oldModIdx)}));
+    TEST_CHECK(harness.snap.modules.empty());
+    TEST_CHECK(router.hasPendingTransition());
+    TEST_CHECK(harness.timers.size() == 1U);
+    TEST_CHECK(harness.timers[0].first == freebsd_bt_audio::kProfileSwitchSettleDelay);
+
+    // Settle fires while /dev/dsp.bta2dp is still restarting -> schedules DSP poll.
+    harness.commands.clear();
+    TEST_CHECK(harness.fireLatestTimer());
+    TEST_CHECK(harness.commands.empty());
+    TEST_CHECK(harness.timers.size() == 1U);
+    TEST_CHECK(harness.timers[0].first == freebsd_bt_audio::kDspPollInterval);
+
+    // /dev/dsp.bta2dp becomes accessible -> reloads module-oss with 48000 Hz and routes stream.
+    harness.dspAccessible = true;
+    TEST_CHECK(harness.fireLatestTimer());
+    TEST_CHECK(!router.hasPendingTransition());
+    TEST_CHECK(harness.snap.modules.size() == 1U);
+    TEST_CHECK(harness.snap.modules[0].parsedOssArgs.rate == "48000");
+    TEST_CHECK(harness.snap.defaultSinkName == "bsdbluez_headset");
+    TEST_CHECK(harness.snap.sinkInputs[0].targetIndex == 12U);
+
+    // Transient "aac" -> "" -> "sbc" with old module still loaded preserves codec until "sbc" triggers reload.
+    harness.commands.clear();
+    dev.activeAudioCodec.clear();
+    router.syncDevices(std::vector<BluetoothDeviceInfo>{dev});
+    TEST_CHECK(harness.commands.empty());
+    TEST_CHECK(!router.hasPendingTransition());
+    TEST_CHECK(harness.snap.modules.size() == 1U);
+
+    const std::uint32_t aacModIdx = harness.snap.modules[0].index;
+    dev.activeAudioCodec = "sbc";
+    dev.audioSampleRate = 44100U;
+    router.syncDevices(std::vector<BluetoothDeviceInfo>{dev});
+    TEST_CHECK(harness.commands.size() == 3U);
+    TEST_CHECK(harness.commands[2] == (std::vector<std::string>{"pactl", "unload-module", std::to_string(aacModIdx)}));
+    TEST_CHECK(router.hasPendingTransition());
+    TEST_CHECK(harness.timers.size() == 1U);
+    TEST_CHECK(harness.timers[0].first == freebsd_bt_audio::kProfileSwitchSettleDelay);
+
+    harness.commands.clear();
+    TEST_CHECK(harness.fireLatestTimer());
+    TEST_CHECK(!router.hasPendingTransition());
+    TEST_CHECK(harness.snap.modules.size() == 1U);
+    TEST_CHECK(harness.snap.modules[0].parsedOssArgs.rate == "44100");
+    TEST_CHECK(harness.snap.defaultSinkName == "bsdbluez_headset");
+  }
+
+  void testExternalCodecSwitchAfterPulseDspShutdown() {
+    MockPulseHarness harness;
+    FreebsdBluetoothAudioRouter router(harness.ops());
+
+    auto dev = makeBtDevice("a2dp_sink", "/dev/dsp.bta2dp", 44100U, 2U);
+    dev.activeAudioCodec = "sbc";
+    router.syncDevices(std::vector<BluetoothDeviceInfo>{dev});
+    TEST_CHECK(harness.snap.modules.size() == 1U);
+    TEST_CHECK(harness.snap.defaultSinkName == "bsdbluez_headset");
+
+    // Simulate PulseAudio DSP shutdown already unloading bsdbluez_headset when bta2dpd restarts.
+    harness.commands.clear();
+    harness.snap.modules.clear();
+    std::erase_if(harness.snap.sinks, [](const PulseNodeInfo& n) { return n.name == "bsdbluez_headset"; });
+    harness.snap.defaultSinkName = "oss_output.dsp3";
+    harness.snap.sinkInputs[0].targetIndex = 3U;
+    harness.dspAccessible = false;
+
+    dev.activeAudioCodec = "aac";
+    dev.audioSampleRate = 48000U;
+    router.syncDevices(std::vector<BluetoothDeviceInfo>{dev});
+
+    // Must still enforce settle delay + DSP polling and reload module-oss even with no BT module left.
+    TEST_CHECK(harness.commands.empty());
+    TEST_CHECK(router.hasPendingTransition());
+    TEST_CHECK(harness.timers.size() == 1U);
+    TEST_CHECK(harness.timers[0].first == freebsd_bt_audio::kProfileSwitchSettleDelay);
+
+    TEST_CHECK(harness.fireLatestTimer());
+    TEST_CHECK(harness.commands.empty());
+    TEST_CHECK(router.hasPendingTransition());
+    TEST_CHECK(harness.timers.size() == 1U);
+    TEST_CHECK(harness.timers[0].first == freebsd_bt_audio::kDspPollInterval);
+
+    harness.dspAccessible = true;
+    TEST_CHECK(harness.fireLatestTimer());
+    TEST_CHECK(!router.hasPendingTransition());
+    TEST_CHECK(harness.snap.modules.size() == 1U);
+    TEST_CHECK(harness.snap.modules[0].parsedOssArgs.rate == "48000");
+    TEST_CHECK(harness.snap.defaultSinkName == "bsdbluez_headset");
+    TEST_CHECK(harness.snap.sinkInputs[0].targetIndex == 12U);
+    TEST_CHECK(harness.commands.size() == 3U);
+    TEST_CHECK(harness.commands[0][1] == "load-module");
+    TEST_CHECK(harness.commands[1] == (std::vector<std::string>{"pactl", "set-default-sink", "bsdbluez_headset"}));
+    TEST_CHECK(harness.commands[2] == (std::vector<std::string>{"pactl", "move-sink-input", "7", "bsdbluez_headset"}));
+
+    // Steady-state sync afterwards emits no commands.
+    harness.commands.clear();
+    dev.batteryPercent = 90U;
+    dev.hasBattery = true;
+    router.syncDevices(std::vector<BluetoothDeviceInfo>{dev});
+    TEST_CHECK(harness.commands.empty());
+  }
+
   void testDisconnectAndProfileOffRestore() {
     MockPulseHarness harness;
     harness.snap.sourceOutputs = {{.index = 12U, .targetIndex = 3U, .hasTargetIndex = true}};
@@ -553,6 +676,8 @@ int main() {
   testCooperationWithBsdbluezApplet();
   testMoveStreamsBeforeUnloadAndProfileSwitchAsyncSettle();
   testSetCodecPreDetachAndReattach();
+  testExternalCodecSwitchWithModulePresent();
+  testExternalCodecSwitchAfterPulseDspShutdown();
   testDisconnectAndProfileOffRestore();
   testStaleTimerCancellationAndDspTimeout();
   return 0;

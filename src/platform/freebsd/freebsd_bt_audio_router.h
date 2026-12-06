@@ -158,6 +158,11 @@ private:
     std::string devicePath;
     std::string profile;
     std::string dspDevice;
+    std::string codec;
+
+    [[nodiscard]] bool sameEndpoint(const RouteKey& other) const noexcept {
+      return devicePath == other.devicePath && profile == other.profile && dspDevice == other.dspDevice;
+    }
 
     bool operator==(const RouteKey&) const = default;
   };
