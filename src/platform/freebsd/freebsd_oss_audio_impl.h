@@ -168,6 +168,7 @@ public:
 
   void registerIpc(IpcService& ipc, const ConfigService& config);
   std::uint64_t changeSerial() const noexcept { return m_changeSerial; }
+  void refreshNow();
 
   void onMixerVolumeChanged(std::uint32_t /*id*/, float /*volume*/, bool /*muted*/) {}
 

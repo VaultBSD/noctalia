@@ -6,6 +6,7 @@ freebsd_platform_sources = files(
   'charge_limit_section.cpp',
   'freebsd_accounts_impl.cpp',
   'freebsd_backlight_backend.cpp',
+  'freebsd_bt_audio_router.cpp',
   'freebsd_network_factory.cpp',
   'freebsd_network_service.cpp',
   'freebsd_oss_audio_impl.cpp',
@@ -16,6 +17,7 @@ freebsd_platform_sources = files(
 )
 freebsd_platform_tests = [
   'freebsd_backlight',
+  'freebsd_bt_audio_router',
   'freebsd_network',
   'freebsd_oss_audio',
   'freebsd_power_dim_overlay',

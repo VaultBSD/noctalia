@@ -59,6 +59,8 @@ public:
   using StateCallback = std::function<void(const BluetoothState&, BluetoothStateChangeOrigin)>;
   using DevicesCallback = std::function<void(const std::vector<BluetoothDeviceInfo>&)>;
   using StateFeedbackCallback = std::function<void(bool enabled)>;
+  using BeforeAudioCodecSwitchCallback = std::function<void(const BluetoothDeviceInfo&)>;
+  using AfterAudioCodecSwitchCallback = std::function<void(const BluetoothDeviceInfo&, bool ok)>;
 
   static constexpr bool kSupported = true;
 
@@ -71,6 +73,8 @@ public:
 
   void setStateCallback(StateCallback callback);
   void setDevicesCallback(DevicesCallback callback);
+  void setBeforeAudioCodecSwitchCallback(BeforeAudioCodecSwitchCallback callback);
+  void setAfterAudioCodecSwitchCallback(AfterAudioCodecSwitchCallback callback);
   void refresh();
   void registerIpc(IpcService& ipc, const StateFeedbackCallback& stateFeedback = {});
 
@@ -145,6 +149,8 @@ private:
   bool m_hasStateSnapshot = false;
   StateCallback m_stateCallback;
   DevicesCallback m_devicesCallback;
+  BeforeAudioCodecSwitchCallback m_beforeAudioCodecSwitchCallback;
+  AfterAudioCodecSwitchCallback m_afterAudioCodecSwitchCallback;
 
   UPowerService* m_upowerService = nullptr;
 };

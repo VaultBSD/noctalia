@@ -48,6 +48,7 @@
 #include "pipewire/pipewire_spectrum.h"
 #include "pipewire/sound_player.h"
 #include "pipewire/wireplumber_mixer.h"
+#include "platform/freebsd/freebsd_bt_audio_router.h"
 #include "render/animation/motion_service.h"
 #include "render/backend/render_backend.h"
 #include "render/core/texture_manager.h"
@@ -1580,9 +1581,13 @@ void Application::initSystemBusServices() {
               refreshBluetoothUi();
             }
         );
-        m_bluetoothService->setDevicesCallback(
-            [refreshBluetoothUi](const std::vector<BluetoothDeviceInfo>& /*devices*/) { refreshBluetoothUi(); }
-        );
+        m_bluetoothService->setDevicesCallback([this,
+                                                refreshBluetoothUi](const std::vector<BluetoothDeviceInfo>& devices) {
+          if (m_freebsdBtAudioRouter != nullptr) {
+            m_freebsdBtAudioRouter->syncDevices(devices);
+          }
+          refreshBluetoothUi();
+        });
         if (m_bluetoothService->hasStateSnapshot()) {
           m_prevBluetoothPoweredForEvents = m_bluetoothService->state().powered;
         }
@@ -1788,6 +1793,31 @@ void Application::initBrightnessAndPipewire() {
                                                  m_pipewireService.get()](std::uint32_t id, float volume, bool muted) {
         svc->onMixerVolumeChanged(id, volume, muted);
       });
+    } else if constexpr (std::is_same_v<PipeWireService::ImplType, FreebsdOssAudioImpl>) {
+      m_freebsdBtAudioRouter =
+          std::make_unique<FreebsdBluetoothAudioRouter>(FreebsdBluetoothAudioRouter::defaultOps([this] {
+            if (m_pipewireService != nullptr) {
+              auto refresh = [](auto& svc) {
+                if constexpr (requires { svc.refreshNow(); }) {
+                  svc.refreshNow();
+                }
+              };
+              refresh(*m_pipewireService);
+            }
+          }));
+      if (m_bluetoothService != nullptr) {
+        m_bluetoothService->setBeforeAudioCodecSwitchCallback([this](const BluetoothDeviceInfo& dev) {
+          if (m_freebsdBtAudioRouter != nullptr) {
+            m_freebsdBtAudioRouter->prepareForCodecSwitch(dev);
+          }
+        });
+        m_bluetoothService->setAfterAudioCodecSwitchCallback([this](const BluetoothDeviceInfo&, bool) {
+          if (m_freebsdBtAudioRouter != nullptr && m_bluetoothService != nullptr) {
+            m_freebsdBtAudioRouter->onCodecSwitchCompleted(m_bluetoothService->devices());
+          }
+        });
+        m_freebsdBtAudioRouter->syncDevices(m_bluetoothService->devices());
+      }
     }
     m_easyEffectsService = std::make_unique<EasyEffectsService>();
     m_easyEffectsService->refreshProfiles();
@@ -1872,6 +1902,7 @@ void Application::initBrightnessAndPipewire() {
     m_pipewireSpectrum.reset();
     m_easyEffectsService.reset();
     m_pipewireService.reset();
+    m_freebsdBtAudioRouter.reset();
     m_wirePlumberMixer.reset();
   }
 

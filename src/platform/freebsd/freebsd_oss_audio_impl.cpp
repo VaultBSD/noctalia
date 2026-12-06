@@ -916,6 +916,11 @@ void FreebsdOssAudioImpl::refreshAfterControlChange() {
   refreshFromOps(true);
 }
 
+void FreebsdOssAudioImpl::refreshNow() {
+  m_lastPollAt = std::chrono::steady_clock::now();
+  refreshFromOps(true);
+}
+
 void FreebsdOssAudioImpl::refreshFromOps(bool notifyIfChanged) {
   std::optional<AudioState> pulseState;
   if (m_ops.probePulse) {

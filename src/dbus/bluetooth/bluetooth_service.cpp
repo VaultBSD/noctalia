@@ -577,6 +577,12 @@ BluezBluetoothImpl::~BluezBluetoothImpl() = default;
 
 void BluezBluetoothImpl::setStateCallback(StateCallback callback) { m_stateCallback = std::move(callback); }
 void BluezBluetoothImpl::setDevicesCallback(DevicesCallback callback) { m_devicesCallback = std::move(callback); }
+void BluezBluetoothImpl::setBeforeAudioCodecSwitchCallback(BeforeAudioCodecSwitchCallback callback) {
+  m_beforeAudioCodecSwitchCallback = std::move(callback);
+}
+void BluezBluetoothImpl::setAfterAudioCodecSwitchCallback(AfterAudioCodecSwitchCallback callback) {
+  m_afterAudioCodecSwitchCallback = std::move(callback);
+}
 
 void BluezBluetoothImpl::registerIpc(IpcService& ipc, const StateFeedbackCallback& stateFeedback) {
   auto setBluetooth = [this, stateFeedback](bool enabled) -> std::string {
@@ -991,27 +997,42 @@ bool BluezBluetoothImpl::setAudioProfile(const std::string& devicePath, const st
 bool BluezBluetoothImpl::setAudioCodec(
     const std::string& devicePath, const std::string& codec, const std::string& quality
 ) {
-  if (codec.empty() || findDevice(devicePath) == nullptr) {
+  auto* dev = findDevice(devicePath);
+  if (codec.empty() || dev == nullptr) {
     return false;
   }
   auto* proxy = m_impl->deviceProxy(devicePath);
   if (proxy == nullptr) {
     return false;
   }
+  const BluetoothDeviceInfo deviceSnapshot = *dev;
+  if (m_beforeAudioCodecSwitchCallback) {
+    m_beforeAudioCodecSwitchCallback(deviceSnapshot);
+  }
   try {
     proxy->callMethodAsync("SetCodec")
         .onInterface(kAudioInterface)
         .withArguments(codec, quality)
-        .uponReplyInvoke([this, devicePath, codec, quality](std::optional<sdbus::Error> err) {
-          if (err.has_value()) {
+        .uponReplyInvoke([this, devicePath, codec, quality, deviceSnapshot](std::optional<sdbus::Error> err) {
+          const bool ok = !err.has_value();
+          if (!ok) {
             kLog.warn("Audio1.SetCodec({}, {}, {}) failed: {}", devicePath, codec, quality, err->what());
             ++m_audioControlFailureCount;
+          }
+          if (m_afterAudioCodecSwitchCallback) {
+            const auto* latest = findDevice(devicePath);
+            m_afterAudioCodecSwitchCallback(latest != nullptr ? *latest : deviceSnapshot, ok);
+          }
+          if (!ok) {
             emitDevices();
           }
         });
     return true;
   } catch (const sdbus::Error& e) {
     kLog.warn("Audio1.SetCodec dispatch failed {}: {}", devicePath, e.what());
+    if (m_afterAudioCodecSwitchCallback) {
+      m_afterAudioCodecSwitchCallback(deviceSnapshot, false);
+    }
     return false;
   }
 }

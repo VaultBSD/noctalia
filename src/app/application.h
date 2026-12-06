@@ -130,6 +130,7 @@ class BrightnessService;
 class KeyboardBacklightService;
 class DebugService;
 class EasyEffectsService;
+class FreebsdBluetoothAudioRouter;
 class INetworkService;
 class IwdSecretAgent;
 class LogindService;
@@ -369,6 +370,7 @@ private:
   bool m_calendarCredentialAutoRetried = false;
   bool m_kwalletAutostartActive = false;
   std::unique_ptr<PipeWireService> m_pipewireService;
+  std::unique_ptr<FreebsdBluetoothAudioRouter> m_freebsdBtAudioRouter;
   std::unique_ptr<WirePlumberMixer> m_wirePlumberMixer;
   std::unique_ptr<EasyEffectsService> m_easyEffectsService;
   std::unique_ptr<PipeWireSpectrum> m_pipewireSpectrum;
