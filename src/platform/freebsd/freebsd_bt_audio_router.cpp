@@ -140,12 +140,7 @@ namespace {
     if (!infoRes) {
       return {};
     }
-    bool modulesIsJson = true;
-    auto modulesRes = process::runSyncWithTimeout({"pactl", "--format=json", "list", "modules"}, kPactlTimeout);
-    if (!modulesRes) {
-      modulesIsJson = false;
-      modulesRes = process::runSyncWithTimeout({"pactl", "list", "short", "modules"}, kPactlTimeout);
-    }
+    const auto modulesRes = process::runSyncWithTimeout({"pactl", "list", "short", "modules"}, kPactlTimeout);
     const auto sinksRes = process::runSyncWithTimeout({"pactl", "--format=json", "list", "sinks"}, kPactlTimeout);
     const auto sourcesRes = process::runSyncWithTimeout({"pactl", "--format=json", "list", "sources"}, kPactlTimeout);
     if (!modulesRes || !sinksRes || !sourcesRes) {
@@ -156,7 +151,7 @@ namespace {
     const auto sourceOutputsRes =
         process::runSyncWithTimeout({"pactl", "--format=json", "list", "source-outputs"}, kPactlTimeout);
     return freebsd_bt_audio::parsePulseSnapshot(
-        infoRes.out, modulesRes.out, modulesIsJson, sinksRes.out, sourcesRes.out,
+        infoRes.out, modulesRes.out, false, sinksRes.out, sourcesRes.out,
         sinkInputsRes ? std::string_view(sinkInputsRes.out) : std::string_view("[]"),
         sourceOutputsRes ? std::string_view(sourceOutputsRes.out) : std::string_view("[]")
     );
@@ -445,9 +440,9 @@ namespace freebsd_bt_audio {
       args.push_back(std::format("channels={}", device.audioChannels));
     }
     const std::string desc = sanitizePulseDescription(device.alias);
-    args.push_back(std::format("sink_properties=device.description=\"{}\"", desc));
+    args.push_back(std::format("sink_properties='device.description=\"{}\"'", desc));
     if (device.activeAudioProfile == "hfp_hf") {
-      args.push_back(std::format("source_properties=device.description=\"{}\"", desc));
+      args.push_back(std::format("source_properties='device.description=\"{}\"'", desc));
     }
     return args;
   }

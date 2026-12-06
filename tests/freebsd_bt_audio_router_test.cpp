@@ -239,10 +239,13 @@ namespace {
 
     constexpr std::string_view kModulesShort =
         "4\tmodule-devd-detect\t\n29\tmodule-oss\tdevice=/dev/dsp.bthfp sink_name=bsdbluez_headset "
-        "source_name=bsdbluez_headset_mic rate=16000 channels=1\n";
+        "source_name=bsdbluez_headset_mic rate=16000 channels=1 sink_properties='device.description=\"AirPods Pro "
+        "2\"'\n";
     const auto shortMods = freebsd_bt_audio::parsePulseModulesShort(kModulesShort);
     TEST_CHECK(shortMods.size() == 2U);
     TEST_CHECK(shortMods[1].index == 29U);
+    TEST_CHECK(freebsd_bt_audio::isBsdBluezModule(shortMods[1]));
+    TEST_CHECK(shortMods[1].parsedOssArgs.sinkProperties == R"(device.description="AirPods Pro 2")");
     TEST_CHECK(freebsd_bt_audio::moduleMatchesTarget(shortMods[1], "hfp_hf", "/dev/dsp.bthfp"));
     TEST_CHECK(!freebsd_bt_audio::moduleMatchesTarget(shortMods[1], "a2dp_sink", "/dev/dsp.bthfp"));
 
@@ -277,7 +280,7 @@ namespace {
              "record=0",
              "rate=48000",
              "channels=2",
-             "sink_properties=device.description=\"Vasyl s AirPods\"",
+             "sink_properties='device.description=\"Vasyl s AirPods\"'",
          })
     );
 
@@ -294,8 +297,8 @@ namespace {
              "source_name=bsdbluez_headset_mic",
              "rate=16000",
              "channels=1",
-             "sink_properties=device.description=\"AirPods Pro 2\"",
-             "source_properties=device.description=\"AirPods Pro 2\"",
+             "sink_properties='device.description=\"AirPods Pro 2\"'",
+             "source_properties='device.description=\"AirPods Pro 2\"'",
          })
     );
   }
