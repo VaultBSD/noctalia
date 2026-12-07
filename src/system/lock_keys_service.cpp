@@ -18,6 +18,7 @@ namespace {
 
   constexpr auto kRefreshInterval = std::chrono::milliseconds(200);
   constexpr int kSysfsFailureRescanThreshold = 3;
+  constexpr auto kDiscoveryRetryInterval = std::chrono::seconds(5);
 
   // sysfs regenerates the attribute on every read from offset 0.
   bool readBrightness(int fd, bool& on) {
@@ -83,7 +84,8 @@ void LockKeysService::refreshNow() {
 }
 
 LockKeysService::LockKeysState LockKeysService::readCurrentState() {
-  if (!m_sysfsDiscovered) {
+  // An empty scan is not final, retry so a temporarily absent keyboard recovers.
+  if (!hasCachedSysfsLeds() && std::chrono::steady_clock::now() >= m_nextDiscoveryAttemptAt) {
     discoverSysfsLeds();
   }
 
@@ -142,7 +144,7 @@ std::optional<LockKeysService::LockKeysState> LockKeysService::readCachedSysfsSt
 void LockKeysService::discoverSysfsLeds() {
   closeSysfsLeds();
   m_sysfsReadFailures = 0;
-  m_sysfsDiscovered = true;
+  m_nextDiscoveryAttemptAt = std::chrono::steady_clock::now() + kDiscoveryRetryInterval;
 
   if constexpr (!noctalia::platform::kHasSysfsLeds) {
     return;
