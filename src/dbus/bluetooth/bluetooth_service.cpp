@@ -347,11 +347,11 @@ struct BluezBluetoothImpl::Impl {
     }
     proxy->uponSignal("PropertiesChanged")
         .onInterface(kPropertiesInterface)
-        .call([this, alive = this->alive, objectPath = path](
+        .call([this, aliveToken = this->alive, objectPath = path](
                   const std::string& interfaceName, const InterfaceProps& changed,
                   const std::vector<std::string>& /*invalidated*/
               ) {
-          if (!*alive) {
+          if (!*aliveToken) {
             return;
           }
           onPropertiesChanged(objectPath, interfaceName, changed);
