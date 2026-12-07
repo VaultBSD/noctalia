@@ -25,6 +25,10 @@ namespace {
 
   constexpr Logger kLog("bluetooth");
 
+  const sdbus::ServiceName kDbusBusName{"org.freedesktop.DBus"};
+  const sdbus::ObjectPath kDbusObjectPath{"/org/freedesktop/DBus"};
+  constexpr auto kDbusInterface = "org.freedesktop.DBus";
+
   const sdbus::ServiceName kBluezBusName{"org.bluez"};
   const sdbus::ObjectPath kRootPath{"/"};
   constexpr auto kAdapterInterface = "org.bluez.Adapter1";
@@ -319,12 +323,15 @@ namespace {
 struct BluezBluetoothImpl::Impl {
   BluezBluetoothImpl& self;
   SystemBus& bus;
+  std::unique_ptr<sdbus::IProxy> busDaemon;
   std::unique_ptr<sdbus::IProxy> root; // ObjectManager on "/"
   std::unique_ptr<sdbus::IProxy> adapter;
   std::unordered_map<std::string, std::unique_ptr<sdbus::IProxy>> objectProxies;
   std::string adapterPath;
+  std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 
   Impl(BluezBluetoothImpl& s, SystemBus& b) : self(s), bus(b) {}
+  ~Impl() { *alive = false; }
 
   sdbus::IProxy* ensureObjectProxy(const std::string& path) {
     auto it = objectProxies.find(path);
@@ -340,10 +347,15 @@ struct BluezBluetoothImpl::Impl {
     }
     proxy->uponSignal("PropertiesChanged")
         .onInterface(kPropertiesInterface)
-        .call([this, objectPath = path](
+        .call([this, alive = this->alive, objectPath = path](
                   const std::string& interfaceName, const InterfaceProps& changed,
                   const std::vector<std::string>& /*invalidated*/
-              ) { onPropertiesChanged(objectPath, interfaceName, changed); });
+              ) {
+          if (!*alive) {
+            return;
+          }
+          onPropertiesChanged(objectPath, interfaceName, changed);
+        });
     auto* raw = proxy.get();
     objectProxies.emplace(path, std::move(proxy));
     return raw;
@@ -395,9 +407,17 @@ struct BluezBluetoothImpl::Impl {
     bool devicesDirty = false;
     for (const auto& iface : interfaces) {
       if (iface == kAdapterInterface && std::string(path) == adapterPath) {
+        self.cancelConnectPass();
         adapter.reset();
         adapterPath.clear();
         self.m_state = BluetoothState{};
+        for (auto& dev : self.m_devices) {
+          if (dev.connecting) {
+            dev.connecting = false;
+            devicesDirty = true;
+          }
+        }
+        self.m_localDeviceRequests.clear();
         stateDirty = true;
         dropObjectProxy(path);
       } else if (iface == kDeviceInterface) {
@@ -553,27 +573,71 @@ struct BluezBluetoothImpl::Impl {
     }
     return ensureObjectProxy(path);
   }
+
+  void onNameOwnerChanged(const std::string& newOwner) {
+    self.cancelConnectPass();
+    self.m_pendingLocalPowered.reset();
+    adapter.reset();
+    adapterPath.clear();
+    objectProxies.clear();
+    self.m_localDeviceRequests.clear();
+    if (newOwner.empty()) {
+      kLog.info("org.bluez left the bus");
+      self.m_devices.clear();
+      self.m_state = BluetoothState{};
+      self.emitState();
+      self.emitDevices();
+      return;
+    }
+    kLog.info("org.bluez appeared on the bus");
+    for (auto& dev : self.m_devices) {
+      dev.connecting = false;
+    }
+    self.refresh();
+  }
 };
 
 BluezBluetoothImpl::BluezBluetoothImpl(SystemBus& bus, UPowerService* upowerService)
     : m_impl(std::make_unique<Impl>(*this, bus)), m_upowerService(upowerService) {
+  m_impl->busDaemon = sdbus::createProxy(bus.connection(), kDbusBusName, kDbusObjectPath);
+  m_impl->busDaemon->uponSignal("NameOwnerChanged")
+      .onInterface(kDbusInterface)
+      .call([this,
+             alive =
+                 m_impl->alive](const std::string& name, const std::string& /*oldOwner*/, const std::string& newOwner) {
+        if (!*alive || name != std::string(kBluezBusName)) {
+          return;
+        }
+        m_impl->onNameOwnerChanged(newOwner);
+      });
+
   m_impl->root = sdbus::createProxy(bus.connection(), kBluezBusName, kRootPath);
 
   m_impl->root->uponSignal("InterfacesAdded")
       .onInterface(kObjectManagerInterface)
-      .call([this](const sdbus::ObjectPath& path, const ObjectInterfaces& interfaces) {
+      .call([this, alive = m_impl->alive](const sdbus::ObjectPath& path, const ObjectInterfaces& interfaces) {
+        if (!*alive) {
+          return;
+        }
         m_impl->onInterfacesAdded(path, interfaces);
       });
   m_impl->root->uponSignal("InterfacesRemoved")
       .onInterface(kObjectManagerInterface)
-      .call([this](const sdbus::ObjectPath& path, const std::vector<std::string>& interfaces) {
+      .call([this, alive = m_impl->alive](const sdbus::ObjectPath& path, const std::vector<std::string>& interfaces) {
+        if (!*alive) {
+          return;
+        }
         m_impl->onInterfacesRemoved(path, interfaces);
       });
 
   refresh();
 }
 
-BluezBluetoothImpl::~BluezBluetoothImpl() = default;
+BluezBluetoothImpl::~BluezBluetoothImpl() {
+  if (m_impl != nullptr) {
+    *m_impl->alive = false;
+  }
+}
 
 void BluezBluetoothImpl::setStateCallback(StateCallback callback) { m_stateCallback = std::move(callback); }
 void BluezBluetoothImpl::setDevicesCallback(DevicesCallback callback) { m_devicesCallback = std::move(callback); }
@@ -647,7 +711,10 @@ void BluezBluetoothImpl::refresh() {
   }
   m_impl->root->callMethodAsync("GetManagedObjects")
       .onInterface(kObjectManagerInterface)
-      .uponReplyInvoke([this](std::optional<sdbus::Error> err, const ManagedObjects& objects) {
+      .uponReplyInvoke([this, alive = m_impl->alive](std::optional<sdbus::Error> err, const ManagedObjects& objects) {
+        if (!*alive) {
+          return;
+        }
         if (err.has_value()) {
           kLog.debug("GetManagedObjects failed: {}", err->what());
           return;
@@ -719,7 +786,11 @@ void BluezBluetoothImpl::setPowered(bool enabled) {
     m_impl->adapter->setPropertyAsync("Powered")
         .onInterface(kAdapterInterface)
         .toValue(enabled)
-        .uponReplyInvoke([this, enabled, changesPower, pendingRevision](std::optional<sdbus::Error> err) {
+        .uponReplyInvoke([this, alive = m_impl->alive, enabled, changesPower,
+                          pendingRevision](std::optional<sdbus::Error> err) {
+          if (!*alive) {
+            return;
+          }
           if (err.has_value()) {
             if (changesPower && pendingRevision == m_pendingPoweredRevision && m_pendingLocalPowered == enabled) {
               m_pendingLocalPowered.reset();
@@ -807,7 +878,45 @@ void BluezBluetoothImpl::stopDiscovery() {
 }
 
 bool BluezBluetoothImpl::connect(const std::string& devicePath) {
+  if (const auto* dev = findDevice(devicePath); dev != nullptr && dev->connecting) {
+    return true;
+  }
+  if (m_impl->deviceProxy(devicePath) == nullptr) {
+    return false;
+  }
   m_localDeviceRequests[devicePath] = true;
+  if (m_state.discovering && m_impl->adapter != nullptr) {
+    if (auto* dev = findDevice(devicePath); dev != nullptr && !dev->connecting) {
+      dev->connecting = true;
+      emitDevices();
+    }
+    try {
+      m_impl->adapter->callMethodAsync("StopDiscovery")
+          .onInterface(kAdapterInterface)
+          .uponReplyInvoke([this, alive = m_impl->alive, devicePath](std::optional<sdbus::Error> err) {
+            if (!*alive) {
+              return;
+            }
+            if (err.has_value()) {
+              kLog.debug("StopDiscovery before Connect failed {}: {}", devicePath, err->what());
+            }
+            if (auto* dev = findDevice(devicePath); m_impl->adapter == nullptr || dev == nullptr || dev->connected) {
+              m_localDeviceRequests.erase(devicePath);
+              if (dev != nullptr && dev->connecting) {
+                dev->connecting = false;
+                emitDevices();
+              }
+              return;
+            }
+            if (!dispatchConnect(devicePath, {})) {
+              m_localDeviceRequests.erase(devicePath);
+            }
+          });
+      return true;
+    } catch (const sdbus::Error& e) {
+      kLog.debug("StopDiscovery before Connect dispatch failed {}: {}", devicePath, e.what());
+    }
+  }
   if (!dispatchConnect(devicePath, {})) {
     m_localDeviceRequests.erase(devicePath);
     return false;
@@ -818,16 +927,24 @@ bool BluezBluetoothImpl::connect(const std::string& devicePath) {
 bool BluezBluetoothImpl::dispatchConnect(const std::string& devicePath, std::function<void()> onReply) {
   auto* proxy = m_impl->deviceProxy(devicePath);
   if (proxy == nullptr) {
+    if (auto* dev = findDevice(devicePath); dev != nullptr && dev->connecting) {
+      dev->connecting = false;
+      emitDevices();
+    }
     return false;
   }
-  if (auto* dev = findDevice(devicePath)) {
+  if (auto* dev = findDevice(devicePath); dev != nullptr && !dev->connecting) {
     dev->connecting = true;
     emitDevices();
   }
   try {
     proxy->callMethodAsync("Connect")
         .onInterface(kDeviceInterface)
-        .uponReplyInvoke([this, devicePath, onReply = std::move(onReply)](std::optional<sdbus::Error> err) {
+        .uponReplyInvoke([this, alive = m_impl->alive, devicePath,
+                          onReply = std::move(onReply)](std::optional<sdbus::Error> err) {
+          if (!*alive) {
+            return;
+          }
           if (err.has_value()) {
             kLog.warn("Device.Connect failed {}: {}", devicePath, err->what());
             // Only a connect the user asked for reports failure; connect-pass misses are routine.
@@ -845,6 +962,10 @@ bool BluezBluetoothImpl::dispatchConnect(const std::string& devicePath, std::fun
             }
           } else {
             settleLocalDeviceRequest(devicePath);
+            if (auto* dev = findDevice(devicePath); dev != nullptr && dev->connecting) {
+              dev->connecting = false;
+              emitDevices();
+            }
           }
           if (onReply) {
             onReply();
@@ -853,7 +974,7 @@ bool BluezBluetoothImpl::dispatchConnect(const std::string& devicePath, std::fun
     return true;
   } catch (const sdbus::Error& e) {
     kLog.warn("Device.Connect dispatch failed {}: {}", devicePath, e.what());
-    if (auto* dev = findDevice(devicePath)) {
+    if (auto* dev = findDevice(devicePath); dev != nullptr && dev->connecting) {
       dev->connecting = false;
       emitDevices();
     }
@@ -870,7 +991,10 @@ bool BluezBluetoothImpl::disconnectDevice(const std::string& devicePath) {
   try {
     proxy->callMethodAsync("Disconnect")
         .onInterface(kDeviceInterface)
-        .uponReplyInvoke([this, devicePath](std::optional<sdbus::Error> err) {
+        .uponReplyInvoke([this, alive = m_impl->alive, devicePath](std::optional<sdbus::Error> err) {
+          if (!*alive) {
+            return;
+          }
           if (err.has_value()) {
             kLog.warn("Device.Disconnect failed {}: {}", devicePath, err->what());
             m_localDeviceRequests.erase(devicePath);
@@ -887,24 +1011,76 @@ bool BluezBluetoothImpl::disconnectDevice(const std::string& devicePath) {
 }
 
 bool BluezBluetoothImpl::pair(const std::string& devicePath) {
-  auto* proxy = m_impl->deviceProxy(devicePath);
-  if (proxy == nullptr) {
+  if (const auto* dev = findDevice(devicePath); dev != nullptr && dev->connecting) {
+    return true;
+  }
+  if (m_impl->deviceProxy(devicePath) == nullptr) {
     return false;
   }
-  if (auto* dev = findDevice(devicePath)) {
+  m_localDeviceRequests[devicePath] = true;
+  if (m_state.discovering && m_impl->adapter != nullptr) {
+    if (auto* dev = findDevice(devicePath); dev != nullptr && !dev->connecting) {
+      dev->connecting = true;
+      emitDevices();
+    }
+    try {
+      m_impl->adapter->callMethodAsync("StopDiscovery")
+          .onInterface(kAdapterInterface)
+          .uponReplyInvoke([this, alive = m_impl->alive, devicePath](std::optional<sdbus::Error> err) {
+            if (!*alive) {
+              return;
+            }
+            if (err.has_value()) {
+              kLog.debug("StopDiscovery before Pair failed {}: {}", devicePath, err->what());
+            }
+            if (auto* dev = findDevice(devicePath); m_impl->adapter == nullptr || dev == nullptr || dev->paired) {
+              m_localDeviceRequests.erase(devicePath);
+              if (dev != nullptr && dev->connecting) {
+                dev->connecting = false;
+                emitDevices();
+              }
+              return;
+            }
+            dispatchPair(devicePath);
+          });
+      return true;
+    } catch (const sdbus::Error& e) {
+      kLog.debug("StopDiscovery before Pair dispatch failed {}: {}", devicePath, e.what());
+    }
+  }
+  return dispatchPair(devicePath);
+}
+
+bool BluezBluetoothImpl::dispatchPair(const std::string& devicePath) {
+  auto* proxy = m_impl->deviceProxy(devicePath);
+  if (proxy == nullptr) {
+    m_localDeviceRequests.erase(devicePath);
+    if (auto* dev = findDevice(devicePath); dev != nullptr && dev->connecting) {
+      dev->connecting = false;
+      emitDevices();
+    }
+    return false;
+  }
+  if (auto* dev = findDevice(devicePath); dev != nullptr && !dev->connecting) {
     dev->connecting = true;
     emitDevices();
   }
-  m_localDeviceRequests[devicePath] = true;
   try {
     proxy->callMethodAsync("Pair")
         .onInterface(kDeviceInterface)
-        .uponReplyInvoke([this, devicePath](std::optional<sdbus::Error> err) {
+        .uponReplyInvoke([this, alive = m_impl->alive, devicePath](std::optional<sdbus::Error> err) {
+          if (!*alive) {
+            return;
+          }
           // Pairing normally brings the link up before Pair() replies, so that flip has already
           // consumed the entry; a device that pairs without connecting would otherwise leave it stale.
           m_localDeviceRequests.erase(devicePath);
           if (!err.has_value()) {
             setTrusted(devicePath, true);
+            if (auto* dev = findDevice(devicePath); dev != nullptr && dev->connecting) {
+              dev->connecting = false;
+              emitDevices();
+            }
             return;
           }
           kLog.warn("Device.Pair failed {}: {}", devicePath, err->what());
@@ -917,7 +1093,7 @@ bool BluezBluetoothImpl::pair(const std::string& devicePath) {
   } catch (const sdbus::Error& e) {
     m_localDeviceRequests.erase(devicePath);
     kLog.warn("Device.Pair dispatch failed {}: {}", devicePath, e.what());
-    if (auto* dev = findDevice(devicePath)) {
+    if (auto* dev = findDevice(devicePath); dev != nullptr && dev->connecting) {
       dev->connecting = false;
       emitDevices();
     }
@@ -956,7 +1132,10 @@ void BluezBluetoothImpl::forget(const std::string& devicePath) {
     m_impl->adapter->callMethodAsync("RemoveDevice")
         .onInterface(kAdapterInterface)
         .withArguments(sdbus::ObjectPath{devicePath})
-        .uponReplyInvoke([this, devicePath](std::optional<sdbus::Error> err) {
+        .uponReplyInvoke([this, alive = m_impl->alive, devicePath](std::optional<sdbus::Error> err) {
+          if (!*alive) {
+            return;
+          }
           if (err.has_value()) {
             kLog.warn("RemoveDevice failed {}: {}", devicePath, err->what());
             m_localDeviceRequests.erase(devicePath);
@@ -980,7 +1159,10 @@ bool BluezBluetoothImpl::setAudioProfile(const std::string& devicePath, const st
     proxy->callMethodAsync("SetProfile")
         .onInterface(kAudioInterface)
         .withArguments(profile)
-        .uponReplyInvoke([this, devicePath, profile](std::optional<sdbus::Error> err) {
+        .uponReplyInvoke([this, alive = m_impl->alive, devicePath, profile](std::optional<sdbus::Error> err) {
+          if (!*alive) {
+            return;
+          }
           if (err.has_value()) {
             kLog.warn("Audio1.SetProfile({}, {}) failed: {}", devicePath, profile, err->what());
             ++m_audioControlFailureCount;
@@ -1013,7 +1195,11 @@ bool BluezBluetoothImpl::setAudioCodec(
     proxy->callMethodAsync("SetCodec")
         .onInterface(kAudioInterface)
         .withArguments(codec, quality)
-        .uponReplyInvoke([this, devicePath, codec, quality, deviceSnapshot](std::optional<sdbus::Error> err) {
+        .uponReplyInvoke([this, alive = m_impl->alive, devicePath, codec, quality,
+                          deviceSnapshot](std::optional<sdbus::Error> err) {
+          if (!*alive) {
+            return;
+          }
           const bool ok = !err.has_value();
           if (!ok) {
             kLog.warn("Audio1.SetCodec({}, {}, {}) failed: {}", devicePath, codec, quality, err->what());

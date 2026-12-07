@@ -127,6 +127,7 @@ private:
   void connectNextQueued();
   // Calls onReply after the Connect() reply (success or error), not when dispatch fails.
   bool dispatchConnect(const std::string& devicePath, std::function<void()> onReply);
+  bool dispatchPair(const std::string& devicePath);
 
   bool applyUPowerBattery();
 

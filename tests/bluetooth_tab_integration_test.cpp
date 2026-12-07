@@ -8,6 +8,7 @@
 #include "shell/panel/panel_manager.h"
 #include "tests/test_check.h"
 #include "ui/controls/button.h"
+#include "ui/controls/collapsible.h"
 #include "ui/controls/flex.h"
 
 #include <chrono>
@@ -90,7 +91,19 @@ namespace {
     }
   }
 
-  void clickButton(Button* btn) {
+  void collectRows(Node* node, std::vector<Collapsible*>& out) {
+    if (node == nullptr || !node->visible()) {
+      return;
+    }
+    if (auto* row = dynamic_cast<Collapsible*>(node)) {
+      out.push_back(row);
+    }
+    for (const auto& child : node->children()) {
+      collectRows(child.get(), out);
+    }
+  }
+
+  void pressButton(Button* btn) {
     TEST_CHECK(btn != nullptr);
     auto* area = btn->inputArea();
     TEST_CHECK(area != nullptr);
@@ -98,7 +111,20 @@ namespace {
     const float x = btn->width() * 0.5F;
     const float y = btn->height() * 0.5F;
     area->dispatchPress(x, y, BTN_LEFT, true, x, y, 1, 1);
+  }
+
+  void releaseButton(Button* btn) {
+    TEST_CHECK(btn != nullptr);
+    auto* area = btn->inputArea();
+    TEST_CHECK(area != nullptr);
+    const float x = btn->width() * 0.5F;
+    const float y = btn->height() * 0.5F;
     area->dispatchPress(x, y, BTN_LEFT, false, x, y, 2, 2);
+  }
+
+  void clickButton(Button* btn) {
+    pressButton(btn);
+    releaseButton(btn);
   }
 
 } // namespace
@@ -278,7 +304,149 @@ int main(int argc, char* argv[]) {
     callOrder.clear();
   }
 
-  // Case 3: Lifetime safety — destroying BluetoothTab before a surviving row button fires does not UAF.
+  // Case 3: Available churn preserves Paired row pointer & mid-click press, and handles empty<->non-empty transitions.
+  {
+    const std::scoped_lock lock(callMutex);
+    pairedFailNextConnect = false;
+  }
+  std::vector<Collapsible*> rows;
+  collectRows(rootLayout.get(), rows);
+  TEST_CHECK(rows.size() == 2);
+  Collapsible* const pairedRowBefore = rows[0];
+  Button* const pairedConnectBtnBefore = connectBtn;
+
+  // Wait past kAvailableRebuildInterval (2000ms) so the Available churn rebuild runs immediately.
+  std::this_thread::sleep_for(2100ms);
+
+  // Hold mouse button down on Paired row's Connect button while an Available device appears.
+  pressButton(pairedConnectBtnBefore);
+
+  const sdbus::ObjectPath extraAvailablePath{"/org/bluez/hci0/dev_11_22_33_44_55_66"};
+  auto extraAvailableDevice = sdbus::createObject(*connection, extraAvailablePath);
+  extraAvailableDevice
+      ->addVTable(
+          sdbus::registerProperty("Address").withGetter([] { return std::string{"11:22:33:44:55:66"}; }),
+          sdbus::registerProperty("Alias").withGetter([] { return std::string{"Second Available"}; }),
+          sdbus::registerProperty("Paired").withGetter([] { return false; }),
+          sdbus::registerProperty("Trusted").withGetter([] { return false; }),
+          sdbus::registerProperty("Connected").withGetter([] { return false; })
+      )
+      .forInterface("org.bluez.Device1");
+  std::map<std::string, Props> extraIfaces;
+  extraIfaces.emplace(
+      "org.bluez.Device1",
+      Props{
+          {"Address", sdbus::Variant{std::string{"11:22:33:44:55:66"}}},
+          {"Alias", sdbus::Variant{std::string{"Second Available"}}},
+          {"Paired", sdbus::Variant{false}},
+          {"Trusted", sdbus::Variant{false}},
+          {"Connected", sdbus::Variant{false}},
+      }
+  );
+  root->emitSignal("InterfacesAdded")
+      .onInterface("org.freedesktop.DBus.ObjectManager")
+      .withArguments(extraAvailablePath, extraIfaces);
+  TEST_CHECK(pump([&] { return service.devices().size() == 3; }));
+  tab->update(renderer);
+
+  buttons.clear();
+  collectButtons(rootLayout.get(), buttons);
+  rows.clear();
+  collectRows(rootLayout.get(), rows);
+  TEST_CHECK(buttons.size() == 5);
+  TEST_CHECK(rows.size() == 3);
+  TEST_CHECK(rows[0] == pairedRowBefore);
+  TEST_CHECK(buttons[1] == pairedConnectBtnBefore);
+
+  // Release click on the preserved button -> Connect fires as expected.
+  releaseButton(pairedConnectBtnBefore);
+  TEST_CHECK(pump([&] {
+    const std::scoped_lock lock(callMutex);
+    return callOrder == std::vector<std::string>{"Connect"};
+  }));
+  TEST_CHECK(pump([&] { return !service.devices().front().connecting; }));
+  {
+    const std::scoped_lock lock(callMutex);
+    callOrder.clear();
+  }
+  tab->update(renderer);
+
+  // Available -> empty while Paired stays present.
+  std::this_thread::sleep_for(2100ms);
+  root->emitSignal("InterfacesRemoved")
+      .onInterface("org.freedesktop.DBus.ObjectManager")
+      .withArguments(availablePath, std::vector<std::string>{"org.bluez.Device1"});
+  root->emitSignal("InterfacesRemoved")
+      .onInterface("org.freedesktop.DBus.ObjectManager")
+      .withArguments(extraAvailablePath, std::vector<std::string>{"org.bluez.Device1"});
+  TEST_CHECK(pump([&] { return service.devices().size() == 1; }));
+  tab->update(renderer);
+
+  buttons.clear();
+  collectButtons(rootLayout.get(), buttons);
+  rows.clear();
+  collectRows(rootLayout.get(), rows);
+  TEST_CHECK(buttons.size() == 3);
+  TEST_CHECK(rows.size() == 1);
+  TEST_CHECK(rows[0] == pairedRowBefore);
+  TEST_CHECK(buttons[1] == pairedConnectBtnBefore);
+
+  // Empty device list <-> Available non-empty with no Paired/Connected devices.
+  root->emitSignal("InterfacesRemoved")
+      .onInterface("org.freedesktop.DBus.ObjectManager")
+      .withArguments(pairedPath, std::vector<std::string>{"org.bluez.Device1"});
+  TEST_CHECK(pump([&] { return service.devices().empty(); }));
+  tab->update(renderer);
+  buttons.clear();
+  collectButtons(rootLayout.get(), buttons);
+  TEST_CHECK(buttons.size() == 1);
+
+  std::this_thread::sleep_for(2100ms);
+  root->emitSignal("InterfacesAdded")
+      .onInterface("org.freedesktop.DBus.ObjectManager")
+      .withArguments(extraAvailablePath, extraIfaces);
+  TEST_CHECK(pump([&] { return service.devices().size() == 1; }));
+  tab->update(renderer);
+  buttons.clear();
+  collectButtons(rootLayout.get(), buttons);
+  TEST_CHECK(buttons.size() == 2);
+
+  std::this_thread::sleep_for(2100ms);
+  root->emitSignal("InterfacesRemoved")
+      .onInterface("org.freedesktop.DBus.ObjectManager")
+      .withArguments(extraAvailablePath, std::vector<std::string>{"org.bluez.Device1"});
+  TEST_CHECK(pump([&] { return service.devices().empty(); }));
+  tab->update(renderer);
+  // Second update verifies m_deviceRows has no dangling pointers after Available -> empty.
+  tab->update(renderer);
+  buttons.clear();
+  collectButtons(rootLayout.get(), buttons);
+  TEST_CHECK(buttons.size() == 1);
+
+  // Restore Paired device for lifetime safety check below.
+  std::map<std::string, Props> pairedIfaces;
+  pairedIfaces.emplace(
+      "org.bluez.Device1",
+      Props{
+          {"Address", sdbus::Variant{std::string{"6C:12:70:1E:F8:90"}}},
+          {"Alias", sdbus::Variant{std::string{"AirPods Pro 2"}}},
+          {"Paired", sdbus::Variant{true}},
+          {"Trusted", sdbus::Variant{true}},
+          {"Connected", sdbus::Variant{false}},
+      }
+  );
+  root->emitSignal("InterfacesAdded")
+      .onInterface("org.freedesktop.DBus.ObjectManager")
+      .withArguments(pairedPath, pairedIfaces);
+  TEST_CHECK(pump([&] { return service.devices().size() == 1; }));
+  tab->update(renderer);
+  buttons.clear();
+  collectButtons(rootLayout.get(), buttons);
+  TEST_CHECK(buttons.size() == 3);
+  rescanBtn = buttons[0];
+  connectBtn = buttons[1];
+
+  // Case 4: Lifetime safety — destroying BluetoothTab before a surviving row button fires does not UAF.
   clickButton(rescanBtn);
   TEST_CHECK(pump([&] {
     const std::scoped_lock lock(callMutex);

@@ -736,11 +736,14 @@ void BluetoothTab::onClose() {
   m_listScroll = nullptr;
   m_list = nullptr;
   m_adapterCard = nullptr;
+  m_availableCard = nullptr;
+  m_noDevicesLabel = nullptr;
   m_powerToggle = nullptr;
   m_discoverableToggle = nullptr;
   m_rescanButton = nullptr;
   m_scanSpinner = nullptr;
   m_deviceRows.clear();
+  m_availableRowPaths.clear();
   m_firstSeen.clear();
   m_nextSeen = 0;
   m_rebuildTimer.stop();
@@ -917,6 +920,10 @@ std::string BluetoothTab::structureKey(const std::vector<BluetoothDeviceInfo>& d
   key += s.powered ? '1' : '0';
   key += s.rfkillSoftBlocked ? '1' : '0';
   key.push_back('|');
+  if (!s.powered) {
+    key.push_back(kAvailableKeySeparator);
+    return key;
+  }
   bool inAvailable = false;
   for (const auto& d : devices) {
     const bool available = bucketFor(d) == DeviceBucket::Available;
@@ -1002,15 +1009,22 @@ void BluetoothTab::rebuildDeviceList(Renderer& renderer) {
     return;
   }
 
+  const auto pinned = [](const std::string& key) {
+    return std::string_view(key).substr(0, key.find(kAvailableKeySeparator));
+  };
+  const bool availableOnly = structureChanged
+      && m_adapterCard != nullptr
+      && m_service != nullptr
+      && m_service->state().powered
+      && !m_lastStructureKey.empty()
+      && pinned(nextKey) == pinned(m_lastStructureKey);
+
   // Devices popping in and out during a scan only touch the Available section; batch those
   // so the list settles instead of flashing on every advertisement.
   const auto now = std::chrono::steady_clock::now();
-  if (structureChanged && listWidth == m_lastListWidth) {
-    const auto pinned = [](const std::string& key) {
-      return std::string_view(key).substr(0, key.find(kAvailableKeySeparator));
-    };
+  if (availableOnly && listWidth == m_lastListWidth) {
     const auto sinceLast = now - m_lastRebuildAt;
-    if (pinned(nextKey) == pinned(m_lastStructureKey) && sinceLast < kAvailableRebuildInterval) {
+    if (sinceLast < kAvailableRebuildInterval) {
       if (!m_rebuildTimer.active()) {
         m_rebuildTimer.start(std::chrono::ceil<std::chrono::milliseconds>(kAvailableRebuildInterval - sinceLast), [] {
           PanelManager::instance().refresh();
@@ -1032,6 +1046,41 @@ void BluetoothTab::rebuildDeviceList(Renderer& renderer) {
   m_lastRebuildAt = now;
   const float scale = contentScale();
 
+  if (availableOnly) {
+    std::unordered_set<std::string> expandedAvailablePaths;
+    for (const auto& path : m_availableRowPaths) {
+      if (const auto it = m_deviceRows.find(path); it != m_deviceRows.end()) {
+        if (it->second->expanded()) {
+          expandedAvailablePaths.insert(path);
+        }
+        m_deviceRows.erase(it);
+      }
+    }
+    m_availableRowPaths.clear();
+    if (m_availableCard != nullptr) {
+      m_list->removeChild(m_availableCard);
+      m_availableCard = nullptr;
+    }
+    if (m_noDevicesLabel != nullptr) {
+      m_list->removeChild(m_noDevicesLabel);
+      m_noDevicesLabel = nullptr;
+    }
+    if (devices.empty()) {
+      m_list->addChild(
+          ui::label({
+              .out = &m_noDevicesLabel,
+              .text = i18n::tr("control-center.bluetooth.no-devices"),
+              .fontSize = Style::fontSizeBody * scale,
+              .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
+          })
+      );
+    } else {
+      addAvailableSection(devices, expandedAvailablePaths, scale);
+    }
+    m_list->layout(renderer);
+    return;
+  }
+
   std::unordered_set<std::string> expandedPaths;
   for (const auto& [path, row] : m_deviceRows) {
     if (row->expanded()) {
@@ -1040,6 +1089,9 @@ void BluetoothTab::rebuildDeviceList(Renderer& renderer) {
   }
 
   m_deviceRows.clear();
+  m_availableRowPaths.clear();
+  m_availableCard = nullptr;
+  m_noDevicesLabel = nullptr;
 
   // Keep the adapter card: recreating it restarts the scan spinner and drops hover state.
   const std::size_t keep = m_adapterCard != nullptr ? 1 : 0;
@@ -1178,6 +1230,7 @@ void BluetoothTab::rebuildDeviceList(Renderer& renderer) {
   if (devices.empty()) {
     m_list->addChild(
         ui::label({
+            .out = &m_noDevicesLabel,
             .text = i18n::tr("control-center.bluetooth.no-devices"),
             .fontSize = Style::fontSizeBody * scale,
             .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
@@ -1192,19 +1245,13 @@ void BluetoothTab::rebuildDeviceList(Renderer& renderer) {
   bool first = true;
   for (const auto& device : devices) {
     const auto bucket = bucketFor(device);
+    if (bucket == DeviceBucket::Available) {
+      break;
+    }
     if (first || bucket != currentBucket) {
-      std::string sectionText;
-      switch (bucket) {
-      case DeviceBucket::Connected:
-        sectionText = i18n::tr("control-center.bluetooth.sections.connected");
-        break;
-      case DeviceBucket::Paired:
-        sectionText = i18n::tr("control-center.bluetooth.sections.paired");
-        break;
-      case DeviceBucket::Available:
-        sectionText = i18n::tr("control-center.bluetooth.sections.available");
-        break;
-      }
+      const std::string sectionText = bucket == DeviceBucket::Connected
+          ? i18n::tr("control-center.bluetooth.sections.connected")
+          : i18n::tr("control-center.bluetooth.sections.paired");
       auto card = ui::column({
           .configure = [scale, opacity = panelCardOpacity()](Flex& c) { applySectionCardStyle(c, scale, opacity); },
       });
@@ -1214,27 +1261,68 @@ void BluetoothTab::rebuildDeviceList(Renderer& renderer) {
       currentBucket = bucket;
       first = false;
     }
-    const std::weak_ptr<void> aliveGuard = m_aliveGuard;
-    auto row = std::make_unique<BluetoothDeviceRow>(device, m_service, scale, [this, aliveGuard] {
-      if (!aliveGuard.expired()) {
-        stopRequestedDiscovery();
-      }
-    });
+    auto row = makeDeviceRow(device, scale);
     auto* rowPtr = row.get();
     bucketCard->addChild(std::move(row));
     rowPtr->setExpandedImmediate(expandedPaths.contains(device.path));
     rowPtr->startConnectingSpinner();
     m_deviceRows.emplace(rowPtr->devicePath(), rowPtr);
   }
+  addAvailableSection(devices, expandedPaths, scale);
   m_list->layout(renderer);
+}
+
+std::unique_ptr<BluetoothDeviceRow> BluetoothTab::makeDeviceRow(const BluetoothDeviceInfo& device, float scale) {
+  const std::weak_ptr<void> aliveGuard = m_aliveGuard;
+  return std::make_unique<BluetoothDeviceRow>(device, m_service, scale, [this, aliveGuard] {
+    if (aliveGuard.expired()) {
+      return;
+    }
+    if (m_service != nullptr && m_service->state().discovering) {
+      releaseDiscoveryLease();
+    } else {
+      stopRequestedDiscovery();
+    }
+  });
+}
+
+void BluetoothTab::addAvailableSection(
+    const std::vector<BluetoothDeviceInfo>& devices, const std::unordered_set<std::string>& expandedPaths, float scale
+) {
+  for (const auto& device : devices) {
+    if (bucketFor(device) != DeviceBucket::Available) {
+      continue;
+    }
+    if (m_availableCard == nullptr) {
+      auto card = ui::column({
+          .configure = [scale, opacity = panelCardOpacity()](Flex& c) { applySectionCardStyle(c, scale, opacity); },
+      });
+      card->addChild(makeCardHeaderRow(i18n::tr("control-center.bluetooth.sections.available"), scale));
+      m_availableCard = card.get();
+      m_list->addChild(std::move(card));
+    }
+    auto row = makeDeviceRow(device, scale);
+    auto* rowPtr = row.get();
+    m_availableCard->addChild(std::move(row));
+    rowPtr->setExpandedImmediate(expandedPaths.contains(device.path));
+    rowPtr->startConnectingSpinner();
+    m_deviceRows.emplace(rowPtr->devicePath(), rowPtr);
+    m_availableRowPaths.push_back(rowPtr->devicePath());
+  }
 }
 
 void BluetoothTab::onPanelCardOpacityChanged(float opacity) {
   if (m_pairingInput != nullptr) {
     m_pairingInput->setSurfaceOpacity(opacity);
   }
-  // The adapter card outlives list rebuilds, so it does not pick up the new opacity on its own.
-  if (m_adapterCard != nullptr) {
+  // Section cards outlive partial/no-op rebuilds, so update them in place.
+  if (m_list != nullptr) {
+    for (const auto& child : m_list->children()) {
+      if (auto* card = dynamic_cast<Flex*>(child.get())) {
+        applySectionCardStyle(*card, contentScale(), opacity);
+      }
+    }
+  } else if (m_adapterCard != nullptr) {
     applySectionCardStyle(*m_adapterCard, contentScale(), opacity);
   }
 }

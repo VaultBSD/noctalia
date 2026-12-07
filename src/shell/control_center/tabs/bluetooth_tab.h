@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class BluetoothDeviceRow;
@@ -54,6 +55,10 @@ private:
   void syncHeader();
   void syncPairingCard();
   void rebuildDeviceList(Renderer& renderer);
+  std::unique_ptr<BluetoothDeviceRow> makeDeviceRow(const BluetoothDeviceInfo& device, float scale);
+  void addAvailableSection(
+      const std::vector<BluetoothDeviceInfo>& devices, const std::unordered_set<std::string>& expandedPaths, float scale
+  );
   // Pushes live metric values into the existing rows. Returns true if any changed.
   bool syncDeviceRows();
   std::string structureKey(const std::vector<BluetoothDeviceInfo>& devices) const;
@@ -78,6 +83,8 @@ private:
   Flex* m_list = nullptr;
   // First child of m_list, kept across list rebuilds so the scan spinner keeps spinning.
   Flex* m_adapterCard = nullptr;
+  Flex* m_availableCard = nullptr;
+  Label* m_noDevicesLabel = nullptr;
 
   Toggle* m_powerToggle = nullptr;
   Toggle* m_discoverableToggle = nullptr;
@@ -88,6 +95,7 @@ private:
   DiscoveryLease m_discoveryLease = DiscoveryLease::None;
 
   std::unordered_map<std::string, BluetoothDeviceRow*> m_deviceRows;
+  std::vector<std::string> m_availableRowPaths;
 
   // Order in which Available devices were first listed; new ones append so rows never move.
   std::unordered_map<std::string, std::uint64_t> m_firstSeen;
