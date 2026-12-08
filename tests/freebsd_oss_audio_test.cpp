@@ -908,6 +908,150 @@ namespace {
     TEST_CHECK(previews == 8);
   }
 
+  void testPulseDefaultSwitchDoesNotPinStreams() {
+    std::vector<std::vector<std::string>> commands;
+    std::vector<int> ossDefaultUnits;
+    auto runSpy = [&](const std::vector<std::string>& args) {
+      commands.push_back(args);
+      return true;
+    };
+    auto ossSpy = [&](int unit) {
+      ossDefaultUnits.push_back(unit);
+      return true;
+    };
+
+    // Switching to an OSS PulseAudio sink runs set-default-sink and updates hw.snd.default_unit,
+    // without enumerating or moving sink-inputs (which would pin streams in module-stream-restore).
+    TEST_CHECK(freebsd_oss::applyPulseDefaultSink(3U, "oss_output.dsp3", runSpy, ossSpy));
+    TEST_CHECK(commands.size() == 1U);
+    TEST_CHECK((commands[0] == std::vector<std::string>{"pactl", "set-default-sink", "oss_output.dsp3"}));
+    TEST_CHECK((ossDefaultUnits == std::vector<int>{3}));
+
+    // Switching to a Bluetooth PulseAudio sink runs set-default-sink only (no OSS unit change, no move-sink-input).
+    commands.clear();
+    ossDefaultUnits.clear();
+    TEST_CHECK(freebsd_oss::applyPulseDefaultSink(11U, "bsdbluez_headset", runSpy, ossSpy));
+    TEST_CHECK(commands.size() == 1U);
+    TEST_CHECK((commands[0] == std::vector<std::string>{"pactl", "set-default-sink", "bsdbluez_headset"}));
+    TEST_CHECK(ossDefaultUnits.empty());
+
+    // Failure in set-default-sink skips hw.snd.default_unit update and returns false.
+    TEST_CHECK(!freebsd_oss::applyPulseDefaultSink(
+        4U, "oss_output.dsp4", [](const std::vector<std::string>&) { return false; }, ossSpy
+    ));
+    TEST_CHECK(ossDefaultUnits.empty());
+
+    // Switching default source runs set-default-source only, without move-source-output.
+    commands.clear();
+    TEST_CHECK(freebsd_oss::applyPulseDefaultSource(18U, "bsdbluez_headset_mic", runSpy));
+    TEST_CHECK(commands.size() == 1U);
+    TEST_CHECK((commands[0] == std::vector<std::string>{"pactl", "set-default-source", "bsdbluez_headset_mic"}));
+
+    // FreebsdOssAudioImpl::setDefaultSink / setDefaultSource never invoke movePulseStream,
+    // while explicit moveProgramOutput continues to invoke movePulseStream.
+    commands.clear();
+    ossDefaultUnits.clear();
+    int moveCalls = 0;
+    std::string defaultSinkName = "oss_output.dsp3";
+    std::string defaultSourceName = "oss_input.dsp3";
+
+    FreebsdOssAudioOps ops{
+        .probe = [] { return OssProbeResult{}; },
+        .probePulse = [&] -> std::optional<AudioState> {
+          AudioState st;
+          st.defaultSinkId = freebsd_oss::kPulseSinkIdBase + (defaultSinkName == "bsdbluez_headset" ? 11U : 3U);
+          st.defaultSourceId =
+              freebsd_oss::kPulseSourceIdBase + (defaultSourceName == "bsdbluez_headset_mic" ? 18U : 3U);
+          st.sinks = {
+              AudioNode{
+                  .id = freebsd_oss::kPulseSinkIdBase + 3U,
+                  .name = "oss_output.dsp3",
+                  .description = "Internal Analog",
+                  .mediaClass = "Audio/Sink",
+                  .channelCount = 2U,
+                  .isDefault = defaultSinkName == "oss_output.dsp3",
+              },
+              AudioNode{
+                  .id = freebsd_oss::kPulseSinkIdBase + 11U,
+                  .name = "bsdbluez_headset",
+                  .description = "AirPods Pro 2",
+                  .mediaClass = "Audio/Sink",
+                  .channelCount = 2U,
+                  .isDefault = defaultSinkName == "bsdbluez_headset",
+              },
+          };
+          st.sources = {
+              AudioNode{
+                  .id = freebsd_oss::kPulseSourceIdBase + 3U,
+                  .name = "oss_input.dsp3",
+                  .description = "Internal Mic",
+                  .mediaClass = "Audio/Source",
+                  .channelCount = 2U,
+                  .isDefault = defaultSourceName == "oss_input.dsp3",
+              },
+              AudioNode{
+                  .id = freebsd_oss::kPulseSourceIdBase + 18U,
+                  .name = "bsdbluez_headset_mic",
+                  .description = "AirPods Pro 2 Mic",
+                  .mediaClass = "Audio/Source",
+                  .channelCount = 1U,
+                  .isDefault = defaultSourceName == "bsdbluez_headset_mic",
+              },
+          };
+          st.programOutputs = {
+              AudioNode{
+                  .id = freebsd_oss::kPulseStreamIdBase + 7U,
+                  .name = "firefox",
+                  .description = "Video",
+                  .mediaClass = "Stream/Output/Audio",
+                  .routeSinkId = freebsd_oss::kPulseSinkIdBase + 3U,
+                  .channelCount = 2U,
+              },
+          };
+          return st;
+        },
+        .setPulseDefaultSink =
+            [&](std::uint32_t id, std::string_view name) {
+              const bool ok = freebsd_oss::applyPulseDefaultSink(id, name, runSpy, ossSpy);
+              if (ok) {
+                defaultSinkName = std::string(name);
+              }
+              return ok;
+            },
+        .setPulseDefaultSource =
+            [&](std::uint32_t id, std::string_view name) {
+              const bool ok = freebsd_oss::applyPulseDefaultSource(id, name, runSpy);
+              if (ok) {
+                defaultSourceName = std::string(name);
+              }
+              return ok;
+            },
+        .movePulseStream =
+            [&](std::uint32_t, std::uint32_t, std::string_view) {
+              ++moveCalls;
+              return true;
+            },
+    };
+
+    FreebsdOssAudioImpl audio(ops);
+    audio.setDefaultSink(freebsd_oss::kPulseSinkIdBase + 11U);
+    audio.setDefaultSource(freebsd_oss::kPulseSourceIdBase + 18U);
+    TEST_CHECK(moveCalls == 0);
+    TEST_CHECK(commands.size() == 2U);
+    TEST_CHECK((commands[0] == std::vector<std::string>{"pactl", "set-default-sink", "bsdbluez_headset"}));
+    TEST_CHECK((commands[1] == std::vector<std::string>{"pactl", "set-default-source", "bsdbluez_headset_mic"}));
+    TEST_CHECK(ossDefaultUnits.empty());
+
+    audio.setDefaultSink(freebsd_oss::kPulseSinkIdBase + 3U);
+    TEST_CHECK(moveCalls == 0);
+    TEST_CHECK(commands.size() == 3U);
+    TEST_CHECK((commands[2] == std::vector<std::string>{"pactl", "set-default-sink", "oss_output.dsp3"}));
+    TEST_CHECK((ossDefaultUnits == std::vector<int>{3}));
+
+    audio.moveProgramOutput(freebsd_oss::kPulseStreamIdBase + 7U, freebsd_oss::kPulseSinkIdBase + 11U);
+    TEST_CHECK(moveCalls == 1);
+  }
+
 } // namespace
 
 int main() {
@@ -922,5 +1066,6 @@ int main() {
   testPulseSubscribeCooldownBypassForTopologyEvents();
   testVolumePreviewCallbacksMatchPipeWire();
   testRegisterIpcCommands();
+  testPulseDefaultSwitchDoesNotPinStreams();
   return 0;
 }

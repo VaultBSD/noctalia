@@ -48,7 +48,6 @@
 #include "pipewire/pipewire_spectrum.h"
 #include "pipewire/sound_player.h"
 #include "pipewire/wireplumber_mixer.h"
-#include "platform/freebsd/freebsd_bt_audio_router.h"
 #include "render/animation/motion_service.h"
 #include "render/backend/render_backend.h"
 #include "render/core/texture_manager.h"
@@ -1581,11 +1580,7 @@ void Application::initSystemBusServices() {
               refreshBluetoothUi();
             }
         );
-        m_bluetoothService->setDevicesCallback([this,
-                                                refreshBluetoothUi](const std::vector<BluetoothDeviceInfo>& devices) {
-          if (m_freebsdBtAudioRouter != nullptr) {
-            m_freebsdBtAudioRouter->syncDevices(devices);
-          }
+        m_bluetoothService->setDevicesCallback([refreshBluetoothUi](const std::vector<BluetoothDeviceInfo>&) {
           refreshBluetoothUi();
         });
         if (m_bluetoothService->hasStateSnapshot()) {
@@ -1794,29 +1789,23 @@ void Application::initBrightnessAndPipewire() {
         svc->onMixerVolumeChanged(id, volume, muted);
       });
     } else if constexpr (std::is_same_v<PipeWireService::ImplType, FreebsdOssAudioImpl>) {
-      m_freebsdBtAudioRouter =
-          std::make_unique<FreebsdBluetoothAudioRouter>(FreebsdBluetoothAudioRouter::defaultOps([this] {
-            if (m_pipewireService != nullptr) {
-              auto refresh = [](auto& svc) {
-                if constexpr (requires { svc.refreshNow(); }) {
-                  svc.refreshNow();
+      if (m_bus != nullptr) {
+        try {
+          auto dbusProxy = std::shared_ptr<sdbus::IProxy>(sdbus::createProxy(
+              m_bus->connection(), sdbus::ServiceName{"org.freedesktop.DBus"},
+              sdbus::ObjectPath{"/org/freedesktop/DBus"}
+          ));
+          dbusProxy->callMethodAsync("StartServiceByName")
+              .onInterface("org.freedesktop.DBus")
+              .withArguments(std::string{"org.vaultbsd.BsdBluez.AudioRouter"}, std::uint32_t{0})
+              .uponReplyInvoke([dbusProxy](std::optional<sdbus::Error> error, std::uint32_t /*result*/) {
+                if (error.has_value()) {
+                  kLog.debug("bsdbluez-audiod StartServiceByName failed: {}", error->what());
                 }
-              };
-              refresh(*m_pipewireService);
-            }
-          }));
-      if (m_bluetoothService != nullptr) {
-        m_bluetoothService->setBeforeAudioCodecSwitchCallback([this](const BluetoothDeviceInfo& dev) {
-          if (m_freebsdBtAudioRouter != nullptr) {
-            m_freebsdBtAudioRouter->prepareForCodecSwitch(dev);
-          }
-        });
-        m_bluetoothService->setAfterAudioCodecSwitchCallback([this](const BluetoothDeviceInfo&, bool) {
-          if (m_freebsdBtAudioRouter != nullptr && m_bluetoothService != nullptr) {
-            m_freebsdBtAudioRouter->onCodecSwitchCompleted(m_bluetoothService->devices());
-          }
-        });
-        m_freebsdBtAudioRouter->syncDevices(m_bluetoothService->devices());
+              });
+        } catch (const std::exception& e) {
+          kLog.debug("bsdbluez-audiod StartServiceByName dispatch failed: {}", e.what());
+        }
       }
     }
     m_easyEffectsService = std::make_unique<EasyEffectsService>();
@@ -1902,7 +1891,6 @@ void Application::initBrightnessAndPipewire() {
     m_pipewireSpectrum.reset();
     m_easyEffectsService.reset();
     m_pipewireService.reset();
-    m_freebsdBtAudioRouter.reset();
     m_wirePlumberMixer.reset();
   }
 

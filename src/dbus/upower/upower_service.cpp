@@ -322,7 +322,7 @@ UPowerService::UPowerService(SystemBus& bus) : m_bus(bus) {
                 const std::vector<std::string>& /*invalidated*/
             ) {
         if (interfaceName == kUpowerInterface) {
-          refreshDefaultState();
+          refresh();
         }
       });
 
@@ -494,8 +494,8 @@ UPowerService::DefaultState UPowerService::readDefaultState() const {
   next.state.onBattery = getPropertyOr<bool>(*m_upowerProxy, kUpowerInterface, "OnBattery", false);
 
   if (m_displayDeviceProxy != nullptr) {
-    next.state = readDeviceState(*m_displayDeviceProxy);
-    next.state.onBattery = getPropertyOr<bool>(*m_upowerProxy, kUpowerInterface, "OnBattery", false);
+    const bool displayPowerSupply = getPropertyOr<bool>(*m_displayDeviceProxy, kDeviceInterface, "PowerSupply", true);
+    next.state = readDeviceState(*m_displayDeviceProxy, displayPowerSupply);
     if (next.state.isPresent) {
       return next;
     }
@@ -520,7 +520,7 @@ UPowerService::DefaultState UPowerService::readDefaultState() const {
   return next;
 }
 
-UPowerState UPowerService::readDeviceState(sdbus::IProxy& proxy) const {
+UPowerState UPowerService::readDeviceState(sdbus::IProxy& proxy, bool powerSupply) const {
   UPowerState next;
 
   next.onBattery = getPropertyOr<bool>(*m_upowerProxy, kUpowerInterface, "OnBattery", false);
@@ -532,6 +532,13 @@ UPowerState UPowerService::readDeviceState(sdbus::IProxy& proxy) const {
   next.timeToFull = getPropertyOr<std::int64_t>(proxy, kDeviceInterface, "TimeToFull", 0);
   next.energyRate = getPropertyOr<double>(proxy, kDeviceInterface, "EnergyRate", 0.0);
   next.energy = getPropertyOr<double>(proxy, kDeviceInterface, "Energy", 0.0);
+
+  // When AC is connected, some laptop ECs (e.g. charge-limited AC bypass) report ACPI _BST
+  // Discharging on tiny parasitic draw even though UPower reports OnBattery=false.
+  if (powerSupply && !next.onBattery && next.state == BatteryState::Discharging) {
+    next.state = BatteryState::PendingCharge;
+    next.timeToEmpty = 0;
+  }
 
   // Fallback calculation for timeToEmpty / timeToFull if they are reported as 0 or less
   if (next.state == BatteryState::Discharging && next.timeToEmpty <= 0 && next.energyRate > 0.0 && next.energy > 0.0) {
@@ -557,7 +564,7 @@ UPowerDeviceInfo UPowerService::readDeviceInfoBase(std::string path, sdbus::IPro
   info.powerSupply = getPropertyOr<bool>(proxy, kDeviceInterface, "PowerSupply", false);
   info.energyFull = getPropertyOr<double>(proxy, kDeviceInterface, "EnergyFull", 0.0);
   info.energyFullDesign = getPropertyOr<double>(proxy, kDeviceInterface, "EnergyFullDesign", 0.0);
-  info.state = readDeviceState(proxy);
+  info.state = readDeviceState(proxy, info.powerSupply);
   info.isPresent = info.state.isPresent;
   return info;
 }

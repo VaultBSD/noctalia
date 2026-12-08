@@ -176,28 +176,13 @@ int main() {
         && dev.audioChannels == 1U;
   });
 
-  // Switch codec via SetCodec and verify before/after codec switch callbacks + PropertiesChanged order.
-  std::vector<std::string> codecHookEvents;
-  std::size_t expectedCodecCallsBefore = 0U;
-  service.setBeforeAudioCodecSwitchCallback([&](const BluetoothDeviceInfo& dev) {
-    const std::scoped_lock lock(audioState.mutex);
-    TEST_CHECK(audioState.codecCalls.size() == expectedCodecCallsBefore);
-    TEST_CHECK(dev.path == devicePath);
-    codecHookEvents.push_back("before:" + dev.activeAudioCodec);
-  });
-  service.setAfterAudioCodecSwitchCallback([&](const BluetoothDeviceInfo& dev, bool ok) {
-    const std::scoped_lock lock(audioState.mutex);
-    TEST_CHECK(dev.path == devicePath);
-    codecHookEvents.push_back(std::string(ok ? "after-ok:" : "after-err:") + dev.activeAudioCodec);
-  });
+  // Switch codec via SetCodec and verify PropertiesChanged updates device state.
   TEST_CHECK(service.setAudioCodec(devicePath, "cvsd", "medium"));
   wait([&] {
     const std::scoped_lock lock(audioState.mutex);
     return audioState.codecCalls.size() == 1
-        && audioState.codecCalls[0] == std::pair<std::string, std::string>{"cvsd", "medium"}
-    && codecHookEvents.size() == 2;
+        && audioState.codecCalls[0] == std::pair<std::string, std::string>{"cvsd", "medium"};
   });
-  TEST_CHECK((codecHookEvents == std::vector<std::string>{"before:msbc", "after-ok:msbc"}));
   device->emitSignal("PropertiesChanged")
       .onInterface("org.freedesktop.DBus.Properties")
       .withArguments(
@@ -238,15 +223,10 @@ int main() {
     audioState.failNextCodec = true;
   }
   const int beforeCodecFailCallbacks = devicesCallbacks;
-  codecHookEvents.clear();
-  expectedCodecCallsBefore = 1U;
   TEST_CHECK(service.setAudioCodec(devicePath, "msbc", "high"));
   wait([&] { return devicesCallbacks > beforeCodecFailCallbacks; });
   TEST_CHECK(service.devices().front().activeAudioCodec == "cvsd");
   TEST_CHECK(service.audioControlFailureCount() == 2U);
-  TEST_CHECK((codecHookEvents == std::vector<std::string>{"before:cvsd", "after-err:cvsd"}));
-  service.setBeforeAudioCodecSwitchCallback({});
-  service.setAfterAudioCodecSwitchCallback({});
 
   // InterfacesRemoved for Audio1 clears audio properties while keeping the device.
   root->emitSignal("InterfacesRemoved")

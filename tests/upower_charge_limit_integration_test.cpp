@@ -55,11 +55,23 @@ namespace {
                 return percentage;
               }),
               sdbus::registerProperty("IsPresent").withGetter([this] { return present; }),
-              sdbus::registerProperty("State").withGetter([] { return std::uint32_t{2}; }),
-              sdbus::registerProperty("TimeToEmpty").withGetter([] { return std::int64_t{7200}; }),
+              sdbus::registerProperty("State").withGetter([this] {
+                std::scoped_lock lock(stateMutex);
+                return batteryState;
+              }),
+              sdbus::registerProperty("TimeToEmpty").withGetter([this] {
+                std::scoped_lock lock(stateMutex);
+                return timeToEmpty;
+              }),
               sdbus::registerProperty("TimeToFull").withGetter([] { return std::int64_t{0}; }),
-              sdbus::registerProperty("EnergyRate").withGetter([] { return 8.0; }),
-              sdbus::registerProperty("Energy").withGetter([] { return 30.0; }),
+              sdbus::registerProperty("EnergyRate").withGetter([this] {
+                std::scoped_lock lock(stateMutex);
+                return energyRate;
+              }),
+              sdbus::registerProperty("Energy").withGetter([this] {
+                std::scoped_lock lock(stateMutex);
+                return energy;
+              }),
               sdbus::registerProperty("ChargeThresholdSupported").withGetter([this] {
                 bool shouldUnregister = false;
                 bool supported = false;
@@ -157,6 +169,13 @@ namespace {
       std::scoped_lock lock(stateMutex);
       percentage = value;
     }
+    void setStateTelemetry(std::uint32_t stateValue, std::int64_t tte, double rate, double energyVal) {
+      std::scoped_lock lock(stateMutex);
+      batteryState = stateValue;
+      timeToEmpty = tte;
+      energyRate = rate;
+      energy = energyVal;
+    }
     std::size_t pendingCount() const {
       std::scoped_lock lock(stateMutex);
       return pendingResults.size();
@@ -186,6 +205,10 @@ namespace {
     bool thresholdEnabled = false;
     std::uint32_t supportedSettings = 3;
     double percentage = 55.0;
+    std::uint32_t batteryState = 2;
+    std::int64_t timeToEmpty = 7200;
+    double energyRate = 8.0;
+    double energy = 30.0;
     int supportedReads = 0;
     int enabledReads = 0;
     int percentageReads = 0;
@@ -204,10 +227,16 @@ namespace {
                 std::scoped_lock lock(pathsMutex);
                 return paths;
               }),
-              sdbus::registerMethod("GetDisplayDevice").implementedAs([] { return sdbus::ObjectPath{"/"}; }),
+              sdbus::registerMethod("GetDisplayDevice").implementedAs([this] {
+                std::scoped_lock lock(pathsMutex);
+                return sdbus::ObjectPath{displayDevicePath};
+              }),
               sdbus::registerSignal("DeviceAdded").withParameters<sdbus::ObjectPath>("device"),
               sdbus::registerSignal("DeviceRemoved").withParameters<sdbus::ObjectPath>("device"),
-              sdbus::registerProperty("OnBattery").withGetter([] { return false; })
+              sdbus::registerProperty("OnBattery").withGetter([this] {
+                std::scoped_lock lock(pathsMutex);
+                return onBattery;
+              })
           )
           .forInterface(kManagerInterface);
       connection->enterEventLoopAsync();
@@ -254,10 +283,35 @@ namespace {
       manager->emitSignal("DeviceAdded").onInterface(kManagerInterface).withArguments(sdbus::ObjectPath{battery.path});
     }
 
+    FakeBattery& setDisplayDevice(std::string model = "Display Device") {
+      const std::string path = "/org/freedesktop/UPower/devices/DisplayDevice";
+      displayDevice = std::make_unique<FakeBattery>(*connection, path, "DISPLAY", std::move(model), true, false, false);
+      {
+        std::scoped_lock lock(pathsMutex);
+        displayDevicePath = path;
+      }
+      return *displayDevice;
+    }
+
+    void setOnBattery(bool value, bool emitSignal = true) {
+      {
+        std::scoped_lock lock(pathsMutex);
+        onBattery = value;
+      }
+      if (emitSignal) {
+        manager->emitPropertiesChangedSignal(
+            kManagerInterface, std::vector<sdbus::PropertyName>{sdbus::PropertyName{"OnBattery"}}
+        );
+      }
+    }
+
     std::unique_ptr<sdbus::IConnection> connection;
     std::unique_ptr<sdbus::IObject> manager;
     std::mutex pathsMutex;
     std::vector<sdbus::ObjectPath> paths;
+    std::string displayDevicePath = "/";
+    bool onBattery = false;
+    std::unique_ptr<FakeBattery> displayDevice;
     std::vector<std::unique_ptr<FakeBattery>> batteries;
   };
 
@@ -324,205 +378,263 @@ public:
 
 int main() {
   i18n::Service::instance().init("en");
-  FakeUPower fake;
-  auto& bat0 = fake.addBattery("BAT0", "Primary Battery");
-  auto& bat1 = fake.addBattery("BAT1", "Secondary Battery");
-  auto& mouse = fake.addBattery("MOUSE0", "Wireless Mouse", false, false);
-  auto& retryBattery = fake.addBattery("RETRY", "Retry Battery", false, true, true, true);
-  auto& unsupportedMethod = fake.addBattery("NO_METHOD", "No Method Battery", false, true, false);
-
   {
-    SystemBus capabilityBus;
-    UPowerService capabilityService(capabilityBus);
-    const auto* retryInfo = findBattery(capabilityService, retryBattery.path);
-    TEST_CHECK(retryInfo != nullptr && !retryInfo->chargeLimit.methodAvailable);
-    retryBattery.reappearWithChargeMethod();
-    retryBattery.emitChanged();
-    drainUntil(capabilityBus, [&] {
-      const auto* current = findBattery(capabilityService, retryBattery.path);
-      return current != nullptr && current->chargeLimit.methodAvailable;
-    });
-    const auto* unsupportedInfo = findBattery(capabilityService, unsupportedMethod.path);
-    TEST_CHECK(unsupportedInfo != nullptr && !unsupportedInfo->chargeLimit.methodAvailable);
-    unsupportedMethod.exposeChargeMethod();
-    unsupportedMethod.emitChanged();
-    for (int i = 0; i < 20; ++i) {
-      capabilityBus.processPendingEvents();
-    }
-    unsupportedInfo = findBattery(capabilityService, unsupportedMethod.path);
-    TEST_CHECK(unsupportedInfo != nullptr && !unsupportedInfo->chargeLimit.methodAvailable);
-  }
-  fake.removeBattery(retryBattery);
-  fake.removeBattery(unsupportedMethod);
-  auto& hiddenBattery = fake.addBattery("UNSUPPORTED", "Unsupported Battery");
-  hiddenBattery.disableThresholdSupport();
+    FakeUPower fake;
+    auto& bat0 = fake.addBattery("BAT0", "Primary Battery");
+    auto& bat1 = fake.addBattery("BAT1", "Secondary Battery");
+    auto& mouse = fake.addBattery("MOUSE0", "Wireless Mouse", false, false);
+    auto& retryBattery = fake.addBattery("RETRY", "Retry Battery", false, true, true, true);
+    auto& unsupportedMethod = fake.addBattery("NO_METHOD", "No Method Battery", false, true, false);
 
-  SystemBus bus;
-  {
-    UPowerService service(bus);
-    int deviceChanges = 0;
-    int chargeLimitChanges = 0;
-    service.setChangeCallback([&](const UPowerChange& change) {
-      if (change.origin == UPowerService::ChangeOrigin::DeviceState) {
-        ++deviceChanges;
-      } else {
-        ++chargeLimitChanges;
+    {
+      SystemBus capabilityBus;
+      UPowerService capabilityService(capabilityBus);
+      const auto* retryInfo = findBattery(capabilityService, retryBattery.path);
+      TEST_CHECK(retryInfo != nullptr && !retryInfo->chargeLimit.methodAvailable);
+      retryBattery.reappearWithChargeMethod();
+      retryBattery.emitChanged();
+      drainUntil(capabilityBus, [&] {
+        const auto* current = findBattery(capabilityService, retryBattery.path);
+        return current != nullptr && current->chargeLimit.methodAvailable;
+      });
+      const auto* unsupportedInfo = findBattery(capabilityService, unsupportedMethod.path);
+      TEST_CHECK(unsupportedInfo != nullptr && !unsupportedInfo->chargeLimit.methodAvailable);
+      unsupportedMethod.exposeChargeMethod();
+      unsupportedMethod.emitChanged();
+      for (int i = 0; i < 20; ++i) {
+        capabilityBus.processPendingEvents();
       }
-    });
+      unsupportedInfo = findBattery(capabilityService, unsupportedMethod.path);
+      TEST_CHECK(unsupportedInfo != nullptr && !unsupportedInfo->chargeLimit.methodAvailable);
+    }
+    fake.removeBattery(retryBattery);
+    fake.removeBattery(unsupportedMethod);
+    auto& hiddenBattery = fake.addBattery("UNSUPPORTED", "Unsupported Battery");
+    hiddenBattery.disableThresholdSupport();
 
-    PowerTab tab(&service, nullptr);
-    auto root = tab.create();
-    PowerTabTestAccess::rebuild(tab);
-    TEST_CHECK(PowerTabTestAccess::rowCount(tab) == 2);
-    TEST_CHECK(PowerTabTestAccess::nameVisible(tab, 0));
-    TEST_CHECK(PowerTabTestAccess::nameVisible(tab, 1));
-    TEST_CHECK(PowerTabTestAccess::name(tab, 0) == "Primary Battery");
-    TEST_CHECK(PowerTabTestAccess::name(tab, 1) == "Secondary Battery");
-    TEST_CHECK(findBattery(service, hiddenBattery.path) != nullptr);
-    TEST_CHECK(PowerTabTestAccess::behavior(tab, 0) == "Can charge to 100%");
-    TEST_CHECK(PowerTabTestAccess::behaviorOpacity(tab, 0) == 1.0F);
-    TEST_CHECK(!PowerTabTestAccess::configuredVisible(tab, 0));
-    TEST_CHECK(!PowerTabTestAccess::managementVisible(tab, 0));
-    TEST_CHECK(PowerTabTestAccess::controlVisible(tab, 0));
-    TEST_CHECK(mouse.supportedReadCount() == 0);
-    TEST_CHECK(mouse.enabledReadCount() == 0);
+    SystemBus bus;
+    {
+      UPowerService service(bus);
+      int deviceChanges = 0;
+      int chargeLimitChanges = 0;
+      service.setChangeCallback([&](const UPowerChange& change) {
+        if (change.origin == UPowerService::ChangeOrigin::DeviceState) {
+          ++deviceChanges;
+        } else {
+          ++chargeLimitChanges;
+        }
+      });
 
-    const int bat0SupportedBeforePercentage = bat0.supportedReadCount();
-    const int bat0PercentageBeforePercentage = bat0.percentageReadCount();
-    const int bat1SupportedBeforePercentage = bat1.supportedReadCount();
-    const int bat1PercentageBeforePercentage = bat1.percentageReadCount();
-    bat0.setPercentage(57.0);
-    bat0.emitChanged("Percentage");
-    drainUntil(bus, [&] {
-      const auto* current = service.deviceForSelector(bat0.path);
-      return current != nullptr && current->state.percentage == 57.0;
-    });
-    TEST_CHECK(bat0.percentageReadCount() > bat0PercentageBeforePercentage);
-    TEST_CHECK(bat0.supportedReadCount() == bat0SupportedBeforePercentage);
-    TEST_CHECK(bat1.percentageReadCount() == bat1PercentageBeforePercentage);
-    TEST_CHECK(bat1.supportedReadCount() == bat1SupportedBeforePercentage);
+      PowerTab tab(&service, nullptr);
+      auto root = tab.create();
+      PowerTabTestAccess::rebuild(tab);
+      TEST_CHECK(PowerTabTestAccess::rowCount(tab) == 2);
+      TEST_CHECK(PowerTabTestAccess::nameVisible(tab, 0));
+      TEST_CHECK(PowerTabTestAccess::nameVisible(tab, 1));
+      TEST_CHECK(PowerTabTestAccess::name(tab, 0) == "Primary Battery");
+      TEST_CHECK(PowerTabTestAccess::name(tab, 1) == "Secondary Battery");
+      TEST_CHECK(findBattery(service, hiddenBattery.path) != nullptr);
+      TEST_CHECK(PowerTabTestAccess::behavior(tab, 0) == "Can charge to 100%");
+      TEST_CHECK(PowerTabTestAccess::behaviorOpacity(tab, 0) == 1.0F);
+      TEST_CHECK(!PowerTabTestAccess::configuredVisible(tab, 0));
+      TEST_CHECK(!PowerTabTestAccess::managementVisible(tab, 0));
+      TEST_CHECK(PowerTabTestAccess::controlVisible(tab, 0));
+      TEST_CHECK(mouse.supportedReadCount() == 0);
+      TEST_CHECK(mouse.enabledReadCount() == 0);
 
-    const int bat0SupportedBeforeThreshold = bat0.supportedReadCount();
-    const int bat1SupportedBeforeThreshold = bat1.supportedReadCount();
-    const int bat1PercentageBeforeThreshold = bat1.percentageReadCount();
-    bat0.emitChanged("ChargeThresholdEnabled");
-    drainUntil(bus, [&] { return bat0.supportedReadCount() > bat0SupportedBeforeThreshold; });
-    TEST_CHECK(bat1.supportedReadCount() == bat1SupportedBeforeThreshold);
-    TEST_CHECK(bat1.percentageReadCount() == bat1PercentageBeforeThreshold);
-    deviceChanges = 0;
-    chargeLimitChanges = 0;
+      const int bat0SupportedBeforePercentage = bat0.supportedReadCount();
+      const int bat0PercentageBeforePercentage = bat0.percentageReadCount();
+      const int bat1SupportedBeforePercentage = bat1.supportedReadCount();
+      const int bat1PercentageBeforePercentage = bat1.percentageReadCount();
+      bat0.setPercentage(57.0);
+      bat0.emitChanged("Percentage");
+      drainUntil(bus, [&] {
+        const auto* current = service.deviceForSelector(bat0.path);
+        return current != nullptr && current->state.percentage == 57.0;
+      });
+      TEST_CHECK(bat0.percentageReadCount() > bat0PercentageBeforePercentage);
+      TEST_CHECK(bat0.supportedReadCount() == bat0SupportedBeforePercentage);
+      TEST_CHECK(bat1.percentageReadCount() == bat1PercentageBeforePercentage);
+      TEST_CHECK(bat1.supportedReadCount() == bat1SupportedBeforePercentage);
 
-    const auto* initial = findBattery(service, bat0.path);
-    TEST_CHECK(initial != nullptr);
-    TEST_CHECK(initial->chargeLimit.supported);
-    TEST_CHECK(initial->chargeLimit.methodAvailable);
-    TEST_CHECK(initial->chargeLimit.enabledAvailable);
-    TEST_CHECK(service.enableChargeThreshold(bat0.path, true));
-    drainUntil(bus, [&] { return bat0.pendingCount() == 1; });
-    const auto* info = findBattery(service, bat0.path);
-    TEST_CHECK(info != nullptr && info->chargeLimit.requestPending);
-    TEST_CHECK(info->chargeLimit.requestedEnabled == true);
-    TEST_CHECK(chargeLimitChanges >= 1 && deviceChanges == 0);
-    PowerTabTestAccess::rebuild(tab);
-    TEST_CHECK(PowerTabTestAccess::toggleChecked(tab, 0));
-    TEST_CHECK(!PowerTabTestAccess::toggleEnabled(tab, 0));
-    TEST_CHECK(PowerTabTestAccess::behavior(tab, 0) == "Starts below 75% · Stops at 80%");
-    TEST_CHECK(!PowerTabTestAccess::configuredVisible(tab, 0));
-    TEST_CHECK(!PowerTabTestAccess::managementVisible(tab, 0));
-    TEST_CHECK(PowerTabTestAccess::controlVisible(tab, 0));
+      const int bat0SupportedBeforeThreshold = bat0.supportedReadCount();
+      const int bat1SupportedBeforeThreshold = bat1.supportedReadCount();
+      const int bat1PercentageBeforeThreshold = bat1.percentageReadCount();
+      bat0.emitChanged("ChargeThresholdEnabled");
+      drainUntil(bus, [&] { return bat0.supportedReadCount() > bat0SupportedBeforeThreshold; });
+      TEST_CHECK(bat1.supportedReadCount() == bat1SupportedBeforeThreshold);
+      TEST_CHECK(bat1.percentageReadCount() == bat1PercentageBeforeThreshold);
+      deviceChanges = 0;
+      chargeLimitChanges = 0;
 
-    const int changesBeforeSuccess = chargeLimitChanges;
-    bat0.completeSuccess(true);
-    drainUntil(bus, [&] {
-      const auto* current = findBattery(service, bat0.path);
-      return current != nullptr && !current->chargeLimit.requestPending && current->chargeLimit.enabled;
-    });
-    info = findBattery(service, bat0.path);
-    TEST_CHECK(info != nullptr && !info->chargeLimit.requestedEnabled.has_value());
-    TEST_CHECK(info->chargeLimit.operationError == ChargeLimitOperationError::None);
-    TEST_CHECK(deviceChanges == 0);
-    TEST_CHECK(chargeLimitChanges == changesBeforeSuccess + 1);
-    PowerTabTestAccess::rebuild(tab);
-    TEST_CHECK(PowerTabTestAccess::toggleChecked(tab, 0));
-    TEST_CHECK(PowerTabTestAccess::toggleEnabled(tab, 0));
-    TEST_CHECK(PowerTabTestAccess::behavior(tab, 0) == "Starts below 75% · Stops at 80%");
-    TEST_CHECK(PowerTabTestAccess::behaviorOpacity(tab, 0) == 1.0F);
+      const auto* initial = findBattery(service, bat0.path);
+      TEST_CHECK(initial != nullptr);
+      TEST_CHECK(initial->chargeLimit.supported);
+      TEST_CHECK(initial->chargeLimit.methodAvailable);
+      TEST_CHECK(initial->chargeLimit.enabledAvailable);
+      TEST_CHECK(service.enableChargeThreshold(bat0.path, true));
+      drainUntil(bus, [&] { return bat0.pendingCount() == 1; });
+      const auto* info = findBattery(service, bat0.path);
+      TEST_CHECK(info != nullptr && info->chargeLimit.requestPending);
+      TEST_CHECK(info->chargeLimit.requestedEnabled == true);
+      TEST_CHECK(chargeLimitChanges >= 1 && deviceChanges == 0);
+      PowerTabTestAccess::rebuild(tab);
+      TEST_CHECK(PowerTabTestAccess::toggleChecked(tab, 0));
+      TEST_CHECK(!PowerTabTestAccess::toggleEnabled(tab, 0));
+      TEST_CHECK(PowerTabTestAccess::behavior(tab, 0) == "Starts below 75% · Stops at 80%");
+      TEST_CHECK(!PowerTabTestAccess::configuredVisible(tab, 0));
+      TEST_CHECK(!PowerTabTestAccess::managementVisible(tab, 0));
+      TEST_CHECK(PowerTabTestAccess::controlVisible(tab, 0));
 
-    TEST_CHECK(service.enableChargeThreshold(bat0.path, false));
-    drainUntil(bus, [&] { return bat0.pendingCount() == 1; });
-    PowerTabTestAccess::rebuild(tab);
-    TEST_CHECK(PowerTabTestAccess::behavior(tab, 0) == "Can charge to 100%");
-    TEST_CHECK(PowerTabTestAccess::behaviorOpacity(tab, 0) == 1.0F);
-    TEST_CHECK(!PowerTabTestAccess::configuredVisible(tab, 0));
-    const int enabledReadsBeforeFailure = bat0.enabledReadCount();
-    bat0.completeFailure("hardware rejected the write");
-    drainUntil(bus, [&] {
-      const auto* current = findBattery(service, bat0.path);
-      return current != nullptr && !current->chargeLimit.requestPending;
-    });
-    info = findBattery(service, bat0.path);
-    TEST_CHECK(info != nullptr && info->chargeLimit.enabled);
-    TEST_CHECK(info->chargeLimit.operationError == ChargeLimitOperationError::Failed);
-    TEST_CHECK(bat0.enabledReadCount() > enabledReadsBeforeFailure);
-    PowerTabTestAccess::rebuild(tab);
-    TEST_CHECK(PowerTabTestAccess::toggleChecked(tab, 0));
-    TEST_CHECK(PowerTabTestAccess::toggleEnabled(tab, 0));
-    TEST_CHECK(PowerTabTestAccess::errorVisible(tab, 0));
-    TEST_CHECK(PowerTabTestAccess::error(tab, 0) == "Charge thresholds could not be changed.");
+      const int changesBeforeSuccess = chargeLimitChanges;
+      bat0.completeSuccess(true);
+      drainUntil(bus, [&] {
+        const auto* current = findBattery(service, bat0.path);
+        return current != nullptr && !current->chargeLimit.requestPending && current->chargeLimit.enabled;
+      });
+      info = findBattery(service, bat0.path);
+      TEST_CHECK(info != nullptr && !info->chargeLimit.requestedEnabled.has_value());
+      TEST_CHECK(info->chargeLimit.operationError == ChargeLimitOperationError::None);
+      TEST_CHECK(deviceChanges == 0);
+      TEST_CHECK(chargeLimitChanges == changesBeforeSuccess + 1);
+      PowerTabTestAccess::rebuild(tab);
+      TEST_CHECK(PowerTabTestAccess::toggleChecked(tab, 0));
+      TEST_CHECK(PowerTabTestAccess::toggleEnabled(tab, 0));
+      TEST_CHECK(PowerTabTestAccess::behavior(tab, 0) == "Starts below 75% · Stops at 80%");
+      TEST_CHECK(PowerTabTestAccess::behaviorOpacity(tab, 0) == 1.0F);
 
-    TEST_CHECK(service.enableChargeThreshold(bat0.path, false));
-    drainUntil(bus, [&] { return bat0.pendingCount() == 1; });
-    bat0.completeFailure("Operation is not allowed.");
-    drainUntil(bus, [&] {
-      const auto* current = findBattery(service, bat0.path);
-      return current != nullptr && !current->chargeLimit.requestPending;
-    });
-    info = findBattery(service, bat0.path);
-    TEST_CHECK(info != nullptr && info->chargeLimit.operationError == ChargeLimitOperationError::PermissionDenied);
-    PowerTabTestAccess::rebuild(tab);
-    TEST_CHECK(PowerTabTestAccess::error(tab, 0) == "Authorization was denied. Charge thresholds were not changed.");
+      TEST_CHECK(service.enableChargeThreshold(bat0.path, false));
+      drainUntil(bus, [&] { return bat0.pendingCount() == 1; });
+      PowerTabTestAccess::rebuild(tab);
+      TEST_CHECK(PowerTabTestAccess::behavior(tab, 0) == "Can charge to 100%");
+      TEST_CHECK(PowerTabTestAccess::behaviorOpacity(tab, 0) == 1.0F);
+      TEST_CHECK(!PowerTabTestAccess::configuredVisible(tab, 0));
+      const int enabledReadsBeforeFailure = bat0.enabledReadCount();
+      bat0.completeFailure("hardware rejected the write");
+      drainUntil(bus, [&] {
+        const auto* current = findBattery(service, bat0.path);
+        return current != nullptr && !current->chargeLimit.requestPending;
+      });
+      info = findBattery(service, bat0.path);
+      TEST_CHECK(info != nullptr && info->chargeLimit.enabled);
+      TEST_CHECK(info->chargeLimit.operationError == ChargeLimitOperationError::Failed);
+      TEST_CHECK(bat0.enabledReadCount() > enabledReadsBeforeFailure);
+      PowerTabTestAccess::rebuild(tab);
+      TEST_CHECK(PowerTabTestAccess::toggleChecked(tab, 0));
+      TEST_CHECK(PowerTabTestAccess::toggleEnabled(tab, 0));
+      TEST_CHECK(PowerTabTestAccess::errorVisible(tab, 0));
+      TEST_CHECK(PowerTabTestAccess::error(tab, 0) == "Charge thresholds could not be changed.");
 
-    TEST_CHECK(service.enableChargeThreshold(bat1.path, true));
-    drainUntil(bus, [&] { return bat1.pendingCount() == 1; });
-    fake.removeBattery(bat1);
-    drainUntil(bus, [&] { return findBattery(service, bat1.path) == nullptr; });
-    PowerTabTestAccess::rebuild(tab);
-    TEST_CHECK(PowerTabTestAccess::rowCount(tab) == 1);
-    TEST_CHECK(!PowerTabTestAccess::nameVisible(tab, 0));
-    fake.readdBattery(bat1);
-    drainUntil(bus, [&] { return findBattery(service, bat1.path) != nullptr; });
-    TEST_CHECK(service.enableChargeThreshold(bat1.path, true));
-    drainUntil(bus, [&] { return bat1.pendingCount() == 2; });
-    const int changesBeforeStaleReply = chargeLimitChanges;
-    bat1.completeFailure("stale request failed");
-    for (int i = 0; i < 50; ++i) {
+      TEST_CHECK(service.enableChargeThreshold(bat0.path, false));
+      drainUntil(bus, [&] { return bat0.pendingCount() == 1; });
+      bat0.completeFailure("Operation is not allowed.");
+      drainUntil(bus, [&] {
+        const auto* current = findBattery(service, bat0.path);
+        return current != nullptr && !current->chargeLimit.requestPending;
+      });
+      info = findBattery(service, bat0.path);
+      TEST_CHECK(info != nullptr && info->chargeLimit.operationError == ChargeLimitOperationError::PermissionDenied);
+      PowerTabTestAccess::rebuild(tab);
+      TEST_CHECK(PowerTabTestAccess::error(tab, 0) == "Authorization was denied. Charge thresholds were not changed.");
+
+      TEST_CHECK(service.enableChargeThreshold(bat1.path, true));
+      drainUntil(bus, [&] { return bat1.pendingCount() == 1; });
+      fake.removeBattery(bat1);
+      drainUntil(bus, [&] { return findBattery(service, bat1.path) == nullptr; });
+      PowerTabTestAccess::rebuild(tab);
+      TEST_CHECK(PowerTabTestAccess::rowCount(tab) == 1);
+      TEST_CHECK(!PowerTabTestAccess::nameVisible(tab, 0));
+      fake.readdBattery(bat1);
+      drainUntil(bus, [&] { return findBattery(service, bat1.path) != nullptr; });
+      TEST_CHECK(service.enableChargeThreshold(bat1.path, true));
+      drainUntil(bus, [&] { return bat1.pendingCount() == 2; });
+      const int changesBeforeStaleReply = chargeLimitChanges;
+      bat1.completeFailure("stale request failed");
+      for (int i = 0; i < 50; ++i) {
+        bus.processPendingEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      info = findBattery(service, bat1.path);
+      TEST_CHECK(info != nullptr && info->chargeLimit.requestPending);
+      TEST_CHECK(info->chargeLimit.operationError == ChargeLimitOperationError::None);
+      TEST_CHECK(chargeLimitChanges == changesBeforeStaleReply);
+      bat1.completeSuccess(true);
+      drainUntil(bus, [&] {
+        const auto* current = findBattery(service, bat1.path);
+        return current != nullptr && !current->chargeLimit.requestPending && current->chargeLimit.enabled;
+      });
+    }
+
+    // A retained async proxy must not dispatch its signal or reply callback into a destroyed service.
+    fake.removeBattery(bat0);
+    auto& bat2 = fake.addBattery("BAT2", "Lifetime Battery");
+    {
+      UPowerService service(bus);
+      TEST_CHECK(service.enableChargeThreshold(bat2.path, true));
+      drainUntil(bus, [&] { return bat2.pendingCount() == 1; });
+    }
+    bat2.emitChanged();
+    bat2.completeSuccess(true);
+    for (int i = 0; i < 20; ++i) {
       bus.processPendingEvents();
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    info = findBattery(service, bat1.path);
-    TEST_CHECK(info != nullptr && info->chargeLimit.requestPending);
-    TEST_CHECK(info->chargeLimit.operationError == ChargeLimitOperationError::None);
-    TEST_CHECK(chargeLimitChanges == changesBeforeStaleReply);
-    bat1.completeSuccess(true);
-    drainUntil(bus, [&] {
-      const auto* current = findBattery(service, bat1.path);
-      return current != nullptr && !current->chargeLimit.requestPending && current->chargeLimit.enabled;
-    });
   }
 
-  // A retained async proxy must not dispatch its signal or reply callback into a destroyed service.
-  fake.removeBattery(bat0);
-  auto& bat2 = fake.addBattery("BAT2", "Lifetime Battery");
+  // AC-bypass normalization: Discharging while OnBattery=false on a PowerSupply=true battery
+  // normalizes to PendingCharge with timeToEmpty=0 (and skips fallback timeToEmpty math),
+  // whereas PowerSupply=false peripherals and OnBattery=true states remain Discharging.
   {
-    UPowerService service(bus);
-    TEST_CHECK(service.enableChargeThreshold(bat2.path, true));
-    drainUntil(bus, [&] { return bat2.pendingCount() == 1; });
-  }
-  bat2.emitChanged();
-  bat2.completeSuccess(true);
-  for (int i = 0; i < 20; ++i) {
-    bus.processPendingEvents();
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    FakeUPower bypassFake;
+    auto& sysBat = bypassFake.addBattery("BAT0", "Internal Battery", false, true, false);
+    sysBat.setStateTelemetry(2, 0, 0.3, 45.0);
+    auto& reportedTteBat = bypassFake.addBattery("BAT1", "Reported TTE Battery", false, true, false);
+    reportedTteBat.setStateTelemetry(2, 7200, 0.3, 45.0);
+    auto& peripheral = bypassFake.addBattery("MOUSE0", "Wireless Mouse", false, false, false);
+    peripheral.setStateTelemetry(2, 7200, 0.0, 0.0);
+    auto& displayDev = bypassFake.setDisplayDevice("Composite Battery");
+    displayDev.setStateTelemetry(2, 0, 0.3, 45.0);
+
+    SystemBus bypassBus;
+    UPowerService service(bypassBus);
+
+    const auto* sysInfo = findBattery(service, sysBat.path);
+    TEST_CHECK(sysInfo != nullptr);
+    TEST_CHECK(!sysInfo->state.onBattery);
+    TEST_CHECK(sysInfo->state.state == BatteryState::PendingCharge);
+    TEST_CHECK(sysInfo->state.timeToEmpty == 0);
+
+    const auto* reportedInfo = findBattery(service, reportedTteBat.path);
+    TEST_CHECK(reportedInfo != nullptr);
+    TEST_CHECK(!reportedInfo->state.onBattery);
+    TEST_CHECK(reportedInfo->state.state == BatteryState::PendingCharge);
+    TEST_CHECK(reportedInfo->state.timeToEmpty == 0);
+
+    const auto* mouseInfo = findBattery(service, peripheral.path);
+    TEST_CHECK(mouseInfo != nullptr);
+    TEST_CHECK(mouseInfo->state.state == BatteryState::Discharging);
+    TEST_CHECK(mouseInfo->state.timeToEmpty == 7200);
+
+    TEST_CHECK(!service.state().onBattery);
+    TEST_CHECK(service.state().state == BatteryState::PendingCharge);
+    TEST_CHECK(service.state().timeToEmpty == 0);
+
+    // Switching to OnBattery=true restores Discharging and allows fallback timeToEmpty calculation.
+    sysBat.setStateTelemetry(2, 0, 10.0, 40.0);
+    displayDev.setStateTelemetry(2, 0, 10.0, 40.0);
+    bypassFake.setOnBattery(true);
+    drainUntil(bypassBus, [&] {
+      const auto* current = findBattery(service, sysBat.path);
+      return current != nullptr
+          && current->state.onBattery
+          && current->state.state == BatteryState::Discharging
+          && service.state().onBattery
+          && service.state().state == BatteryState::Discharging;
+    });
+
+    sysInfo = findBattery(service, sysBat.path);
+    TEST_CHECK(sysInfo != nullptr && sysInfo->state.timeToEmpty == 14400);
+    TEST_CHECK(service.state().timeToEmpty == 14400);
   }
 
   return 0;

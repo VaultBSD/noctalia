@@ -36,7 +36,6 @@
 #include "pipewire/pipewire_spectrum.h"
 #include "pipewire/pipewire_spectrum_poll_source.h"
 #include "pipewire/wireplumber_mixer.h"
-#include "platform/freebsd/freebsd_bt_audio_router.h"
 #include "scripting/plugin_ipc.h"
 #include "scripting/plugin_runtime_context.h"
 #include "shell/clipboard/clipboard_panel.h"
@@ -164,11 +163,6 @@ Application::~Application() {
   if (m_brightnessService != nullptr) {
     m_brightnessService->setUserBrightnessSavedCallback({});
   }
-  if (m_bluetoothService != nullptr) {
-    m_bluetoothService->setBeforeAudioCodecSwitchCallback({});
-    m_bluetoothService->setAfterAudioCodecSwitchCallback({});
-  }
-  m_freebsdBtAudioRouter.reset();
   m_notificationManager.flushPersistedHistory();
   auto& clipboardGlobals = m_wayland.extension<ClipboardGlobals>();
   clipboardGlobals.setClipboardService(nullptr);

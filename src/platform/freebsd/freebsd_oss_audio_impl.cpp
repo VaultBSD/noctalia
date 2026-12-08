@@ -45,6 +45,29 @@ namespace {
   constexpr auto kVolumeHoldWindow = std::chrono::milliseconds(800);
   constexpr auto kVolumeHoldMinIpcInterval = std::chrono::milliseconds(50);
 
+  [[nodiscard]] std::string formatPulseTarget(std::uint32_t rawId, std::string_view name) {
+    return !name.empty() ? std::string(name) : std::to_string(rawId);
+  }
+
+  [[nodiscard]] std::optional<int> parseOssOutputUnitFromName(std::string_view name) noexcept {
+    static constexpr std::string_view kPrefix = "oss_output.dsp";
+    if (!name.starts_with(kPrefix)) {
+      return std::nullopt;
+    }
+    const std::string_view suffix = name.substr(kPrefix.size());
+    if (suffix.empty()) {
+      return std::nullopt;
+    }
+    int unit = 0;
+    for (const char ch : suffix) {
+      if (ch < '0' || ch > '9') {
+        return std::nullopt;
+      }
+      unit = (unit * 10) + (ch - '0');
+    }
+    return unit;
+  }
+
 #ifdef __FreeBSD__
   [[nodiscard]] std::string trimCString(const char* raw, std::size_t maxLen) {
     if (raw == nullptr) {
@@ -204,10 +227,6 @@ namespace {
 
   constexpr auto kPactlTimeout = std::chrono::milliseconds(1500);
 
-  [[nodiscard]] std::string formatPulseTarget(std::uint32_t rawId, std::string_view name) {
-    return !name.empty() ? std::string(name) : std::to_string(rawId);
-  }
-
   [[nodiscard]] std::string formatVolumePercent(float volume) {
     const float clamped = std::clamp(volume, 0.0F, 1.5F);
     const int pct = static_cast<int>(std::lround(clamped * 100.0F));
@@ -217,46 +236,6 @@ namespace {
   [[nodiscard]] bool runPactlCmd(const std::vector<std::string>& args) {
     const auto res = process::runSyncWithTimeout(args, kPactlTimeout);
     return static_cast<bool>(res);
-  }
-
-  void moveAllPulseStreams(std::string_view listKind, std::string_view moveSubcmd, std::string_view targetName) {
-    if (targetName.empty()) {
-      return;
-    }
-    const auto listRes =
-        process::runSyncWithTimeout({"pactl", "--format=json", "list", std::string(listKind)}, kPactlTimeout);
-    if (!listRes) {
-      return;
-    }
-    const auto arr = nlohmann::json::parse(listRes.out, nullptr, false);
-    if (!arr.is_array()) {
-      return;
-    }
-    for (const auto& item : arr) {
-      if (item.is_object() && item.contains("index") && item["index"].is_number_integer()) {
-        const auto idx = item["index"].get<std::uint32_t>();
-        (void)runPactlCmd({"pactl", std::string(moveSubcmd), std::to_string(idx), std::string(targetName)});
-      }
-    }
-  }
-
-  [[nodiscard]] std::optional<int> parseOssOutputUnitFromName(std::string_view name) noexcept {
-    static constexpr std::string_view kPrefix = "oss_output.dsp";
-    if (!name.starts_with(kPrefix)) {
-      return std::nullopt;
-    }
-    const std::string_view suffix = name.substr(kPrefix.size());
-    if (suffix.empty()) {
-      return std::nullopt;
-    }
-    int unit = 0;
-    for (const char ch : suffix) {
-      if (ch < '0' || ch > '9') {
-        return std::nullopt;
-      }
-      unit = (unit * 10) + (ch - '0');
-    }
-    return unit;
   }
 
   [[nodiscard]] std::optional<AudioState> defaultProbePulse() {
@@ -674,6 +653,27 @@ namespace freebsd_oss {
     return state;
   }
 
+  bool applyPulseDefaultSink(
+      std::uint32_t id, std::string_view name, const std::function<bool(const std::vector<std::string>&)>& runCmd,
+      const std::function<bool(int)>& setDefaultUnit
+  ) {
+    const std::string target = formatPulseTarget(id, name);
+    if (!runCmd || !runCmd({"pactl", "set-default-sink", target})) {
+      return false;
+    }
+    if (const auto unit = parseOssOutputUnitFromName(name); unit.has_value() && setDefaultUnit) {
+      (void)setDefaultUnit(*unit);
+    }
+    return true;
+  }
+
+  bool applyPulseDefaultSource(
+      std::uint32_t id, std::string_view name, const std::function<bool(const std::vector<std::string>&)>& runCmd
+  ) {
+    const std::string target = formatPulseTarget(id, name);
+    return runCmd && runCmd({"pactl", "set-default-source", target});
+  }
+
 } // namespace freebsd_oss
 
 FreebsdOssAudioOps FreebsdOssAudioImpl::defaultOps() {
@@ -696,15 +696,7 @@ FreebsdOssAudioOps FreebsdOssAudioImpl::defaultOps() {
           },
       .setPulseDefaultSink =
           [](std::uint32_t id, std::string_view name) {
-            const std::string target = formatPulseTarget(id, name);
-            if (!runPactlCmd({"pactl", "set-default-sink", target})) {
-              return false;
-            }
-            moveAllPulseStreams("sink-inputs", "move-sink-input", target);
-            if (const auto unit = parseOssOutputUnitFromName(name); unit.has_value()) {
-              (void)freebsdSetDefaultUnit(*unit);
-            }
-            return true;
+            return freebsd_oss::applyPulseDefaultSink(id, name, runPactlCmd, freebsdSetDefaultUnit);
           },
       .setPulseSourceVolume =
           [](std::uint32_t id, std::string_view name, float volume) {
@@ -716,15 +708,9 @@ FreebsdOssAudioOps FreebsdOssAudioImpl::defaultOps() {
           [](std::uint32_t id, std::string_view name, bool muted) {
             return runPactlCmd({"pactl", "set-source-mute", formatPulseTarget(id, name), muted ? "1" : "0"});
           },
-      .setPulseDefaultSource =
-          [](std::uint32_t id, std::string_view name) {
-            const std::string target = formatPulseTarget(id, name);
-            if (!runPactlCmd({"pactl", "set-default-source", target})) {
-              return false;
-            }
-            moveAllPulseStreams("source-outputs", "move-source-output", target);
-            return true;
-          },
+      .setPulseDefaultSource = [](
+                                   std::uint32_t id, std::string_view name
+                               ) { return freebsd_oss::applyPulseDefaultSource(id, name, runPactlCmd); },
       .setPulseStreamVolume =
           [](std::uint32_t id, float volume) {
             return runPactlCmd({"pactl", "set-sink-input-volume", std::to_string(id), formatVolumePercent(volume)});

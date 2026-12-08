@@ -197,7 +197,7 @@ private:
   };
 
   DefaultState readDefaultState() const;
-  UPowerState readDeviceState(sdbus::IProxy& proxy) const;
+  UPowerState readDeviceState(sdbus::IProxy& proxy, bool powerSupply) const;
   UPowerDeviceInfo readDeviceInfoBase(std::string path, sdbus::IProxy& proxy) const;
   UPowerChargeLimitState readChargeLimitState(
       const UPowerDeviceInfo& info, sdbus::IProxy& proxy, std::optional<bool>& chargeThresholdMethodAvailable

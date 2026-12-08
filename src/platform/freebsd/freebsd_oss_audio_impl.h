@@ -86,6 +86,17 @@ namespace freebsd_oss {
   /// Appends a `pactl subscribe` chunk into a bounded buffer and returns true if any complete line is relevant.
   [[nodiscard]] bool consumePulseSubscribeChunk(std::string& buffer, std::string_view chunk);
 
+  /// Sets the PulseAudio default sink without pinning existing streams, and updates hw.snd.default_unit for OSS sinks.
+  [[nodiscard]] bool applyPulseDefaultSink(
+      std::uint32_t id, std::string_view name, const std::function<bool(const std::vector<std::string>&)>& runCmd,
+      const std::function<bool(int)>& setDefaultUnit
+  );
+
+  /// Sets the PulseAudio default source without pinning existing capture streams.
+  [[nodiscard]] bool applyPulseDefaultSource(
+      std::uint32_t id, std::string_view name, const std::function<bool(const std::vector<std::string>&)>& runCmd
+  );
+
 } // namespace freebsd_oss
 
 struct FreebsdOssAudioOps {

@@ -15,8 +15,6 @@ public:
   using StateCallback = std::function<void(const BluetoothState&, BluetoothStateChangeOrigin)>;
   using DevicesCallback = std::function<void(const std::vector<BluetoothDeviceInfo>&)>;
   using StateFeedbackCallback = std::function<void(bool enabled)>;
-  using BeforeAudioCodecSwitchCallback = std::function<void(const BluetoothDeviceInfo&)>;
-  using AfterAudioCodecSwitchCallback = std::function<void(const BluetoothDeviceInfo&, bool ok)>;
 
   static constexpr bool kSupported = false;
 
@@ -24,8 +22,6 @@ public:
 
   void setStateCallback(const StateCallback& /*callback*/) {}
   void setDevicesCallback(const DevicesCallback& /*callback*/) {}
-  void setBeforeAudioCodecSwitchCallback(const BeforeAudioCodecSwitchCallback& /*callback*/) {}
-  void setAfterAudioCodecSwitchCallback(const AfterAudioCodecSwitchCallback& /*callback*/) {}
   void refresh() {}
   void registerIpc(IpcService& /*ipc*/, const StateFeedbackCallback& /*stateFeedback*/ = {}) {}
 
