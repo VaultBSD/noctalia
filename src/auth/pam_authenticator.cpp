@@ -323,6 +323,17 @@ PamAuthenticator::authenticateCurrentUser(std::string_view password, const Messa
     break;
   }
 
+#ifdef __FreeBSD__
+  if (reply.pamRc == PAM_AUTH_ERR
+      && ::geteuid() != 0
+      && ::access("/usr/local/libexec/unix-selfauth-helper", X_OK) != 0) {
+    kLog.warn(
+        "unix-selfauth-helper not found at /usr/local/libexec/unix-selfauth-helper; "
+        "install security/unix-selfauth-helper for unprivileged FreeBSD PAM checks"
+    );
+  }
+#endif
+
   kLog.warn("authentication failed rc={} ({})", reply.pamRc, pamError != nullptr ? pamError : "");
   return Result{.success = false, .message = pamError != nullptr ? pamError : messages.authenticationFailed};
 }

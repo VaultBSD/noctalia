@@ -305,7 +305,7 @@ wayland_protos_dir = wayland_protos_dep.get_variable('pkgdatadir')
 # ── Compile arguments ─────────────────────────────────────────────────────────
 pam_service = get_option('pam_service')
 if pam_service == 'auto'
-  pam_service = host_machine.system() == 'freebsd' ? 'system' : 'login'
+  pam_service = host_machine.system() == 'freebsd' ? 'unix-selfauth' : 'login'
 endif
 if pam_service == '' or pam_service.contains('/') or pam_service.contains('"') or pam_service.contains('\\')
   error('pam_service must be a plain PAM service name, got "@0@"'.format(pam_service))
