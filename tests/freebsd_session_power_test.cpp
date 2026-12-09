@@ -176,6 +176,80 @@ int main() {
   }
 
   {
+    // S0ix suspend prefers /usr/local/libexec/asus-s0ix-sleep via sudo when present, skipping ConsoleKit/S3.
+    bool ckCalled = false;
+    std::vector<RecordedCall> syncCalls;
+    bool detachedCalled = false;
+    const PowerActionOps ops{
+        .tryConsoleKit =
+            [&ckCalled](PowerAction) {
+              ckCalled = true;
+              return true;
+            },
+        .commandExists =
+            [](const char* exe) {
+              return std::string(exe) == "/usr/local/libexec/asus-s0ix-sleep" || std::string(exe) == "sudo";
+            },
+        .runSync =
+            [&syncCalls](const std::vector<std::string>& args, std::optional<std::chrono::milliseconds> timeout) {
+              syncCalls.push_back(RecordedCall{.args = args, .timeout = timeout});
+              const int exitCode = args.front() == "sudo" ? 0 : 1;
+              return process::RunResult{.exitCode = exitCode};
+            },
+        .runDetached =
+            [&detachedCalled](const std::vector<std::string>&) {
+              detachedCalled = true;
+              return true;
+            },
+        .isS0ixSuspendReady = [] { return true; },
+    };
+    TEST_CHECK(executePowerAction(PowerAction::Suspend, ops));
+    TEST_CHECK(!ckCalled);
+    TEST_CHECK(syncCalls.size() == 2);
+    TEST_CHECK(syncCalls[0].args == std::vector<std::string>({"/usr/local/libexec/asus-s0ix-sleep"}));
+    TEST_CHECK(syncCalls[1].args == std::vector<std::string>({"sudo", "-n", "/usr/local/libexec/asus-s0ix-sleep"}));
+    TEST_CHECK(!syncCalls[1].timeout.has_value());
+    TEST_CHECK(!detachedCalled);
+  }
+
+  {
+    // S0ix suspend without helper falls through sysctl variants to detached pkexec sysctl trigger.
+    std::vector<RecordedCall> syncCalls;
+    std::vector<std::vector<std::string>> detachedCalls;
+    int beforeAuthCalls = 0;
+    const PowerActionOps ops{
+        .tryConsoleKit = [](PowerAction) { return false; },
+        .commandExists = [](const char* exe) { return std::string(exe) != "/usr/local/libexec/asus-s0ix-sleep"; },
+        .runSync =
+            [&syncCalls](const std::vector<std::string>& args, std::optional<std::chrono::milliseconds> timeout) {
+              syncCalls.push_back(RecordedCall{.args = args, .timeout = timeout});
+              return process::RunResult{.exitCode = 1};
+            },
+        .runDetached =
+            [&detachedCalls, &beforeAuthCalls](const std::vector<std::string>& args) {
+              TEST_CHECK(beforeAuthCalls == 1);
+              detachedCalls.push_back(args);
+              return true;
+            },
+        .beforeInteractiveAuth = [&beforeAuthCalls] { ++beforeAuthCalls; },
+        .isS0ixSuspendReady = [] { return true; },
+    };
+    TEST_CHECK(executePowerAction(PowerAction::Suspend, ops));
+    TEST_CHECK(syncCalls.size() == 3);
+    TEST_CHECK(syncCalls[0].args == std::vector<std::string>({"/sbin/sysctl", "dev.asus_s0ix.trigger_test=1"}));
+    TEST_CHECK(
+        syncCalls[1].args == std::vector<std::string>({"sudo", "-n", "/sbin/sysctl", "dev.asus_s0ix.trigger_test=1"})
+    );
+    TEST_CHECK(
+        syncCalls[2].args == std::vector<std::string>({"doas", "-n", "/sbin/sysctl", "dev.asus_s0ix.trigger_test=1"})
+    );
+    TEST_CHECK(detachedCalls.size() == 1);
+    TEST_CHECK(
+        detachedCalls[0] == std::vector<std::string>({"pkexec", "/sbin/sysctl", "dev.asus_s0ix.trigger_test=1"})
+    );
+  }
+
+  {
     // Returns false when ConsoleKit fails and no fallback succeeds.
     const PowerActionOps ops{
         .tryConsoleKit = [](PowerAction) { return false; },

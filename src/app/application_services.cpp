@@ -1284,6 +1284,43 @@ void Application::releaseSleepDelayInhibitIfPending() {
   }
 }
 
+void Application::onSystemResumedFromSleep() {
+  m_screenTimeService.setSuspendPaused(false);
+  kLog.info("system resumed; rechecking night light and auto theme schedules");
+  // Drivers may discard glyph textures while suspended without reporting a
+  // full graphics reset. Re-rasterize them before the resumed surfaces paint.
+  m_renderContext.invalidateGlyphTexturesNextFrame();
+  // The lock surface's Wayland frame callback can go stale across suspend
+  // (the compositor stops presenting the locked surface, so the callback
+  // registered before the stall never fires). That leaves kickFrameLoop()
+  // blocked forever and the password field never repaints. Drop the stale
+  // callback and force an immediate repaint of the lock surfaces.
+  if (m_lockScreen.isActive()) {
+    m_lockScreen.forceRepaintAfterResume();
+    m_lockScreen.onSystemResumed();
+  }
+  m_weatherService.requestRefresh();
+  m_pluginServiceHost.onSleepChanged(false);
+  m_gammaService.reevaluateSchedule();
+  // Auto theme mode schedules with steady_clock timers, which do not advance while
+  // suspended. Re-resolve so a day/night boundary crossed during sleep is applied.
+  m_themeService.onAutoSchemeChanged();
+  // BlueZ property-change signals can be missed across the suspend window, leaving our
+  // cached adapter state stale. Re-sync now and again shortly after, since BlueZ may take a
+  // moment to restore the adapter on resume.
+  if (m_bluetoothService != nullptr) {
+    m_bluetoothService->refresh();
+    m_bluetoothResumeTimer.start(std::chrono::seconds(2), [this] {
+      if (m_bluetoothService != nullptr) {
+        m_bluetoothService->refresh();
+      }
+    });
+  }
+  requestAllSurfacesRedraw();
+  // The time poll deadline is monotonic and stalls across suspend; refresh clocks now.
+  DeferredCall::callLater([this] { m_timeService.forceTick(); });
+}
+
 void Application::initSystemBusServices() {
   auto shouldRefreshControlCenter = [this] { return m_panelManager.isOpenPanel("control-center"); };
 
@@ -1361,43 +1398,10 @@ void Application::initSystemBusServices() {
           }
           m_sessionHookState->skipLockOnNextSleep.store(false, std::memory_order_relaxed);
           m_releaseSleepDelayWhenLocked = false;
-          m_screenTimeService.setSuspendPaused(false);
           if (m_configService.shouldLockBeforeSuspend() && m_logindService != nullptr) {
             m_logindService->acquireSleepDelayInhibit();
           }
-          kLog.info("system resumed; rechecking night light and auto theme schedules");
-          // Drivers may discard glyph textures while suspended without reporting a
-          // full graphics reset. Re-rasterize them before the resumed surfaces paint.
-          m_renderContext.invalidateGlyphTexturesNextFrame();
-          // The lock surface's Wayland frame callback can go stale across suspend
-          // (the compositor stops presenting the locked surface, so the callback
-          // registered before the stall never fires). That leaves kickFrameLoop()
-          // blocked forever and the password field never repaints. Drop the stale
-          // callback and force an immediate repaint of the lock surfaces.
-          if (m_lockScreen.isActive()) {
-            m_lockScreen.forceRepaintAfterResume();
-            m_lockScreen.onSystemResumed();
-          }
-          m_weatherService.requestRefresh();
-          m_pluginServiceHost.onSleepChanged(false);
-          m_gammaService.reevaluateSchedule();
-          // Auto theme mode schedules with steady_clock timers, which do not advance while
-          // suspended. Re-resolve so a day/night boundary crossed during sleep is applied.
-          m_themeService.onAutoSchemeChanged();
-          // BlueZ property-change signals can be missed across the suspend window, leaving our
-          // cached adapter state stale. Re-sync now and again shortly after, since BlueZ may take a
-          // moment to restore the adapter on resume.
-          if (m_bluetoothService != nullptr) {
-            m_bluetoothService->refresh();
-            m_bluetoothResumeTimer.start(std::chrono::seconds(2), [this] {
-              if (m_bluetoothService != nullptr) {
-                m_bluetoothService->refresh();
-              }
-            });
-          }
-          requestAllSurfacesRedraw();
-          // The time poll deadline is monotonic and stalls across suspend; refresh clocks now.
-          DeferredCall::callLater([this] { m_timeService.forceTick(); });
+          onSystemResumedFromSleep();
         });
         kLog.info("logind sleep monitor active");
         m_idleInhibitor.setLogindService(m_logindService.get());

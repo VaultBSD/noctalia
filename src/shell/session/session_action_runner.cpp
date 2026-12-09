@@ -319,6 +319,7 @@ namespace {
 #ifdef __FreeBSD__
     std::function<void(std::string_view)> onPowerTransitionStarted;
     std::function<void()> onPowerTransitionFailed;
+    std::function<void()> onSuspendResumed;
 #endif
     {
       std::scoped_lock lock(state->mutex);
@@ -329,6 +330,9 @@ namespace {
         cachedIdx = state->cachedSuspendAutoStartIdx;
         onBeforePlainSuspend = state->hooks.onBeforePlainSuspend;
         onPlainSuspendAborted = state->hooks.onPlainSuspendAborted;
+#ifdef __FreeBSD__
+        onSuspendResumed = state->hooks.onSuspendResumed;
+#endif
         break;
       case PowerActionKind::Reboot:
         commandOverride = state->rebootCommandOverride;
@@ -379,6 +383,11 @@ namespace {
     if (kind == PowerActionKind::Suspend && !started && onPlainSuspendAborted) {
       onPlainSuspendAborted();
     }
+#ifdef __FreeBSD__
+    if (kind == PowerActionKind::Suspend && started && onSuspendResumed) {
+      onSuspendResumed();
+    }
+#endif
 
     if (!commandOverride.has_value()) {
       std::scoped_lock lock(state->mutex);

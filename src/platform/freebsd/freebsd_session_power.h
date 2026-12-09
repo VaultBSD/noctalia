@@ -28,6 +28,8 @@ namespace noctalia::platform::freebsd {
     /// Invoked right before launching interactive pkexec fallback so any input-blocking
     /// overlay can dismiss and let the Polkit authentication dialog receive input.
     std::function<void()> beforeInteractiveAuth;
+    /// Returns true when kernel S0ix sleep (`dev.asus_s0ix`) is enabled in active `s2idle` mode.
+    std::function<bool()> isS0ixSuspendReady;
   };
 
   /// Maps a session action name ("suspend", "reboot", "shutdown") to PowerAction.

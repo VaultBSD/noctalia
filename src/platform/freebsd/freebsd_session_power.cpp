@@ -2,6 +2,11 @@
 
 #include "core/log.h"
 
+#ifdef __FreeBSD__
+#include <sys/sysctl.h>
+#include <sys/types.h>
+#endif
+
 #include <sdbus-c++/sdbus-c++.h>
 #include <span>
 #include <utility>
@@ -17,6 +22,25 @@ namespace noctalia::platform::freebsd {
     constexpr auto kConsoleKitManagerPath = "/org/freedesktop/ConsoleKit/Manager";
     constexpr auto kConsoleKitManagerInterface = "org.freedesktop.ConsoleKit.Manager";
     constexpr auto kUnknownMethodError = "org.freedesktop.DBus.Error.UnknownMethod";
+    constexpr auto kS0ixSleepHelper = "/usr/local/libexec/asus-s0ix-sleep";
+
+    bool defaultIsS0ixSuspendReady() noexcept {
+#ifdef __FreeBSD__
+      auto readSysctlInt = [](const char* name) -> std::optional<int> {
+        int value = 0;
+        std::size_t size = sizeof(value);
+        if (::sysctlbyname(name, &value, &size, nullptr, 0) != 0 || size != sizeof(value)) {
+          return std::nullopt;
+        }
+        return value;
+      };
+      return readSysctlInt("dev.asus_s0ix.enable") == 1
+          && readSysctlInt("dev.asus_s0ix.mode") == 2
+          && readSysctlInt("dev.asus_s0ix.dry_run") == 0;
+#else
+      return false;
+#endif
+    }
 
     std::string_view actionLabel(PowerAction action) noexcept {
       switch (action) {
@@ -155,6 +179,36 @@ namespace noctalia::platform::freebsd {
       return {};
     }
 
+    std::span<const std::vector<std::string>> s0ixSyncFallbackCommands(bool hasHelper) {
+      static const std::vector<std::vector<std::string>> kHelperAndSysctl = {
+          {kS0ixSleepHelper},
+          {"sudo", "-n", kS0ixSleepHelper},
+          {"doas", "-n", kS0ixSleepHelper},
+          {"/sbin/sysctl", "dev.asus_s0ix.trigger_test=1"},
+          {"sudo", "-n", "/sbin/sysctl", "dev.asus_s0ix.trigger_test=1"},
+          {"doas", "-n", "/sbin/sysctl", "dev.asus_s0ix.trigger_test=1"},
+      };
+      static const std::vector<std::vector<std::string>> kSysctlOnly = {
+          {"/sbin/sysctl", "dev.asus_s0ix.trigger_test=1"},
+          {"sudo", "-n", "/sbin/sysctl", "dev.asus_s0ix.trigger_test=1"},
+          {"doas", "-n", "/sbin/sysctl", "dev.asus_s0ix.trigger_test=1"},
+      };
+      return hasHelper ? std::span<const std::vector<std::string>>{kHelperAndSysctl}
+                       : std::span<const std::vector<std::string>>{kSysctlOnly};
+    }
+
+    std::span<const std::vector<std::string>> s0ixDetachedFallbackCommands(bool hasHelper) {
+      static const std::vector<std::vector<std::string>> kHelperAndSysctl = {
+          {"pkexec", kS0ixSleepHelper},
+          {"pkexec", "/sbin/sysctl", "dev.asus_s0ix.trigger_test=1"},
+      };
+      static const std::vector<std::vector<std::string>> kSysctlOnly = {
+          {"pkexec", "/sbin/sysctl", "dev.asus_s0ix.trigger_test=1"},
+      };
+      return hasHelper ? std::span<const std::vector<std::string>>{kHelperAndSysctl}
+                       : std::span<const std::vector<std::string>>{kSysctlOnly};
+    }
+
   } // namespace
 
   std::optional<PowerAction> powerActionFromName(std::string_view action) noexcept {
@@ -179,23 +233,29 @@ namespace noctalia::platform::freebsd {
               return timeout.has_value() ? process::runSyncWithTimeout(args, *timeout) : process::runSync(args);
             },
         .runDetached = [](const std::vector<std::string>& args) { return process::runAsync(args); },
+        .isS0ixSuspendReady = defaultIsS0ixSuspendReady,
     };
   }
 
   bool executePowerAction(PowerAction action, const PowerActionOps& ops) {
     const std::string_view actionName = actionLabel(action);
+    const bool useS0ix = action == PowerAction::Suspend && ops.isS0ixSuspendReady && ops.isS0ixSuspendReady();
 
-    if (ops.tryConsoleKit && ops.tryConsoleKit(action)) {
+    if (!useS0ix && ops.tryConsoleKit && ops.tryConsoleKit(action)) {
       return true;
     }
+
+    const bool hasS0ixHelper = useS0ix && ops.commandExists && ops.commandExists(kS0ixSleepHelper);
+    const auto syncCmds = useS0ix ? s0ixSyncFallbackCommands(hasS0ixHelper) : syncFallbackCommands(action);
+    const auto detachedCmds = useS0ix ? s0ixDetachedFallbackCommands(hasS0ixHelper) : detachedFallbackCommands(action);
 
     const std::optional<std::chrono::milliseconds> syncTimeout =
         action == PowerAction::Suspend ? std::nullopt : std::optional<std::chrono::milliseconds>{kSyncPowerTimeout};
 
     bool attempted = false;
     if (ops.runSync) {
-      for (const auto& cmd : syncFallbackCommands(action)) {
-        if (cmd.empty() || cmd.front().empty()) {
+      for (const auto& cmd : syncCmds) {
+        if (cmd.empty() || commandLabel(cmd).empty() || cmd.front().empty()) {
           continue;
         }
         // Only probe the leading executable (e.g. sudo/doas); /sbin/shutdown is 04550 root:operator.
@@ -216,7 +276,7 @@ namespace noctalia::platform::freebsd {
 
     if (ops.runDetached) {
       bool notifiedAuth = false;
-      for (const auto& cmd : detachedFallbackCommands(action)) {
+      for (const auto& cmd : detachedCmds) {
         if (cmd.empty() || cmd.front().empty()) {
           continue;
         }

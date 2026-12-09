@@ -489,6 +489,14 @@ void Application::initLockScreenAndSession() {
       m_powerDimOverlay.hide();
     });
   };
+  sessionActionHooks.onSuspendResumed = [this, hookState] {
+    DeferredCall::callLater([this, hookState] {
+      if (!hookState->alive.load(std::memory_order_acquire)) {
+        return;
+      }
+      onSystemResumedFromSleep();
+    });
+  };
 #endif
   m_sessionActionRunner.setHooks(std::move(sessionActionHooks));
   m_sessionActionRunner.setPowerConfig(m_configService.config().shell.session.power);

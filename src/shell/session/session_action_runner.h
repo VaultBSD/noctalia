@@ -25,6 +25,8 @@ struct SessionActionHooks {
   // visual feedback and input is blocked; cleared if the power request fails.
   std::function<void(std::string_view action)> onPowerTransitionStarted;
   std::function<void()> onPowerTransitionFailed;
+  // Invoked after a FreeBSD suspend action finishes and the system resumes.
+  std::function<void()> onSuspendResumed;
 #endif
 };
 
