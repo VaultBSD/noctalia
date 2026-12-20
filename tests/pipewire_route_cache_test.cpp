@@ -320,7 +320,7 @@ namespace {
     auto& sink = *service.m_nodes.at(kOutputId);
     sink.serial = 1234;
     for (const auto id : {50U, 51U}) {
-      auto stream = std::make_unique<PipeWireService::NodeData>();
+      auto stream = std::make_unique<PipeWireAudioImpl::NodeData>();
       stream->id = id;
       stream->clientId = 10;
       stream->applicationName = "Player";
