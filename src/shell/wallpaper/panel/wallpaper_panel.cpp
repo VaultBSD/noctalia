@@ -143,20 +143,6 @@ namespace {
     return favorite;
   }
 
-  std::string paletteSelectionValue(const WallpaperFavorite& theme) {
-    switch (theme.paletteSource.value_or(PaletteSource::Builtin)) {
-    case PaletteSource::Builtin:
-      return theme.builtinPalette;
-    case PaletteSource::Wallpaper:
-      return theme.wallpaperScheme;
-    case PaletteSource::Community:
-      return theme.communityPalette;
-    case PaletteSource::Custom:
-      return theme.customPalette;
-    }
-    return {};
-  }
-
   std::filesystem::path canonicalWallpaperDirectory(const std::filesystem::path& dir) {
     if (dir.empty()) {
       return {};
@@ -742,7 +728,7 @@ void WallpaperPanel::create() {
             rebuildPalettePicker(&seed);
             m_syncingThemeControls = false;
 
-            applyThemeFromControls();
+            applyPaletteFromControls();
             m_dirty = true;
             PanelManager::instance().refresh();
           },
@@ -825,11 +811,11 @@ void WallpaperPanel::create() {
           .scale = scale,
           .compact = true,
           .surfaceOpacity = panelCardOpacity(),
-          .onChange = [this](std::size_t) {
+          .onChange = [this](std::size_t index) {
             if (m_syncingThemeControls || m_config == nullptr) {
               return;
             }
-            applyThemeFromControls();
+            applyThemeMode(themeModeFromSegmentIndex(index));
             rebindGrid();
             m_dirty = true;
             PanelManager::instance().refresh();
@@ -1596,7 +1582,7 @@ void WallpaperPanel::openPalettePicker() {
         if (m_paletteButton != nullptr) {
           m_paletteButton->setText(m_paletteOptions[m_paletteIndex].label);
         }
-        applyThemeFromControls();
+        applyPaletteFromControls();
         m_dirty = true;
         PanelManager::instance().refresh();
       }
@@ -1620,44 +1606,56 @@ std::size_t WallpaperPanel::segmentForPaletteSource(PaletteSource source) const 
 }
 
 WallpaperFavorite WallpaperPanel::activeThemeSettings() const {
-  // A selected favorite wallpaper's saved preset is the source of truth; otherwise the live global theme is.
-  WallpaperFavorite theme =
-      (m_config != nullptr) ? wallpaperFavoriteFromTheme(m_config->config().theme) : WallpaperFavorite{};
-  if (m_config != nullptr) {
-    if (const std::string path = selectedWallpaperPath(); !path.empty()) {
-      if (const WallpaperFavorite* favorite = m_config->wallpaperFavorite(path); favorite != nullptr) {
-        theme = *favorite;
-      }
-    }
-  }
-  return theme;
+  return m_config != nullptr ? wallpaperFavoriteFromTheme(m_config->themeForWallpaper(selectedWallpaperPath()))
+                             : WallpaperFavorite{};
 }
 
-void WallpaperPanel::applyThemeFromControls() {
-  if (m_config == nullptr) {
-    return;
-  }
-  const WallpaperFavorite theme = themeFromControls();
+void WallpaperPanel::applyThemeMode(ThemeMode mode) {
   const std::string path = selectedWallpaperPath();
+  if (const auto* favorite = m_config->wallpaperFavorite(path)) {
+    WallpaperFavorite preset = *favorite;
+    preset.themeMode = mode;
+    m_config->setWallpaperFavorite(path, preset);
+    applyWallpaperPath(path);
+  } else {
+    m_config->setThemeMode(mode);
+  }
+}
 
-  if (!path.empty() && m_config->isWallpaperFavorite(path)) {
-    // Edit the selected wallpaper's favorite preset and apply it live (also re-asserts the wallpaper).
-    if (theme.themeMode.has_value()) {
-      m_config->setWallpaperFavoriteThemeMode(path, *theme.themeMode);
-    }
-    m_config->setWallpaperFavoritePaletteSource(path, theme.paletteSource);
-    m_config->setWallpaperFavoritePaletteSelection(path, paletteSelectionValue(theme));
-    applyWallpaperPath(path, &theme);
+void WallpaperPanel::applyPaletteFromControls() {
+  if (m_paletteSourceSegmented == nullptr || m_paletteIndex >= m_paletteOptions.size()) {
     return;
   }
-
-  // No favorite target, so behave like the Settings window and change the global theme only.
-  if (theme.themeMode.has_value()) {
-    m_config->setThemeMode(*theme.themeMode);
+  const auto source = paletteSourceForSegment(m_paletteSourceSegmented->selectedIndex());
+  if (!source.has_value()) {
+    return;
   }
-  if (theme.paletteSource.has_value()) {
-    (void)m_config->setThemeColorScheme(*theme.paletteSource, paletteSelectionValue(theme));
+  const std::string path = selectedWallpaperPath();
+  const auto& value = m_paletteOptions[m_paletteIndex].value;
+  const auto* favorite = m_config->wallpaperFavorite(path);
+  if (favorite == nullptr) {
+    (void)m_config->setThemeColorScheme(*source, value);
+    return;
   }
+  WallpaperFavorite preset;
+  preset.themeMode = favorite->themeMode;
+  preset.paletteSource = source;
+  switch (*source) {
+  case PaletteSource::Builtin:
+    preset.builtinPalette = value;
+    break;
+  case PaletteSource::Wallpaper:
+    preset.wallpaperScheme = value;
+    break;
+  case PaletteSource::Community:
+    preset.communityPalette = value;
+    break;
+  case PaletteSource::Custom:
+    preset.customPalette = value;
+    break;
+  }
+  m_config->setWallpaperFavorite(path, preset);
+  applyWallpaperPath(path);
 }
 
 void WallpaperPanel::syncThemeControls() {
@@ -1807,9 +1805,9 @@ void WallpaperPanel::toggleFavoriteForPath(const std::string& path) {
     const std::string currentPath = currentWallpaperPathForSelection();
     if (!currentPath.empty()
         && FileUtils::normalizeWallpaperPath(path) == FileUtils::normalizeWallpaperPath(currentPath)) {
-      preset = wallpaperFavoriteFromTheme(m_config->config().theme);
+      preset = wallpaperFavoriteFromTheme(m_config->themeForWallpaper(path));
     }
-    m_config->addWallpaperFavorite(path, preset);
+    m_config->setWallpaperFavorite(path, preset);
   }
 
   refreshVisibleEntries();
@@ -1820,7 +1818,7 @@ void WallpaperPanel::toggleFavoriteForPath(const std::string& path) {
   PanelManager::instance().refresh();
 }
 
-void WallpaperPanel::applyWallpaperPath(const std::string& path, const WallpaperFavorite* applyTheme) {
+void WallpaperPanel::applyWallpaperPath(const std::string& path) {
   if (m_config == nullptr || m_selectedMonitorIndex >= m_monitorChoices.size()) {
     return;
   }
@@ -1831,19 +1829,19 @@ void WallpaperPanel::applyWallpaperPath(const std::string& path, const Wallpaper
   const std::optional<ThemeMode> activeVariant = m_themeService != nullptr
       ? std::optional<ThemeMode>{m_themeService->resolvedMode() == "light" ? ThemeMode::Light : ThemeMode::Dark}
       : std::nullopt;
-  m_config->applyWallpaperSelection(connector, path, applyTheme, allMonitorConnectors(), activeVariant);
+  m_config->setWallpaperPath(connector, path, allMonitorConnectors(), activeVariant);
   rebindGrid();
   syncBrowseChrome();
   recordSyncedState();
 }
 
-void WallpaperPanel::assignSelectedWallpaper(const std::string& path, const WallpaperFavorite* applyTheme) {
+void WallpaperPanel::assignSelectedWallpaper(const std::string& path) {
   if (m_config == nullptr || m_selectedMonitorIndex >= m_monitorChoices.size()) {
     return;
   }
 
   if (m_variantTarget == VariantTarget::Active) {
-    applyWallpaperPath(path, applyTheme);
+    applyWallpaperPath(path);
     return;
   }
 
@@ -1944,44 +1942,6 @@ void WallpaperPanel::syncFromExternalState() {
   syncBrowseChrome();
   recordSyncedState();
   m_dirty = true;
-}
-
-const WallpaperFavorite* WallpaperPanel::favoriteThemeToApply(std::string_view path) const {
-  if (m_config == nullptr || !m_config->isWallpaperFavorite(path)) {
-    return nullptr;
-  }
-  return m_config->wallpaperFavorite(path);
-}
-
-WallpaperFavorite WallpaperPanel::themeFromControls() const {
-  WallpaperFavorite theme;
-  if (m_themeModeSegmented != nullptr) {
-    theme.themeMode = themeModeFromSegmentIndex(m_themeModeSegmented->selectedIndex());
-  }
-  if (m_paletteSourceSegmented != nullptr) {
-    theme.paletteSource = paletteSourceForSegment(m_paletteSourceSegmented->selectedIndex());
-  }
-  if (!m_paletteOptions.empty()) {
-    const std::size_t index = m_paletteIndex;
-    if (index < m_paletteOptions.size()) {
-      const std::string& value = m_paletteOptions[index].value;
-      switch (theme.paletteSource.value_or(PaletteSource::Builtin)) {
-      case PaletteSource::Builtin:
-        theme.builtinPalette = value;
-        break;
-      case PaletteSource::Wallpaper:
-        theme.wallpaperScheme = value;
-        break;
-      case PaletteSource::Community:
-        theme.communityPalette = value;
-        break;
-      case PaletteSource::Custom:
-        theme.customPalette = value;
-        break;
-      }
-    }
-  }
-  return theme;
 }
 
 void WallpaperPanel::selectVisibleIndex(std::size_t index) {
@@ -2326,7 +2286,7 @@ void WallpaperPanel::applyWallpaperFromEntry(const WallpaperEntry& entry) {
   }
 
   const std::string path = entry.absPath.string();
-  assignSelectedWallpaper(path, favoriteThemeToApply(path));
+  assignSelectedWallpaper(path);
   kLog.info(
       "applied wallpaper {} to {} (target={})", path,
       m_selectedMonitorIndex == 0 ? "ALL" : m_monitorChoices[m_selectedMonitorIndex].connector,
@@ -2356,7 +2316,7 @@ void WallpaperPanel::applyColorWallpaper() {
 
     Color rgb = *result;
     rgb.a = 1.0F;
-    assignSelectedWallpaper(colorWallpaperPath(rgb), nullptr);
+    assignSelectedWallpaper(colorWallpaperPath(rgb));
     syncBrowseChrome();
     kLog.info("applied color wallpaper {}", colorWallpaperPath(rgb));
   });

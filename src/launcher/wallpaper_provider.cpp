@@ -126,14 +126,14 @@ bool WallpaperProvider::activate(const LauncherResult& result) {
     return false;
   }
 
-  ConfigService::WallpaperBatch batch(*m_config);
+  std::vector<std::string> connectors;
   if (m_wayland != nullptr) {
     for (const auto& out : m_wayland->outputs()) {
       if (!out.connectorName.empty()) {
-        m_config->setWallpaperPath(out.connectorName, result.id);
+        connectors.push_back(out.connectorName);
       }
     }
   }
-  m_config->setWallpaperPath(std::nullopt, result.id);
+  m_config->setWallpaperPath(std::nullopt, result.id, connectors);
   return true;
 }

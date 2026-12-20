@@ -1232,7 +1232,9 @@ namespace {
         const AudioNode& node, const MprisPlayerInfo* player, bool isDefault, float sliderMax, bool nodeEnabled,
         std::size_t mprisPlayerCount
     ) {
-      const ResolveProgramNameResult resolved = resolveProgramDisplayName(node, player);
+      const bool isSink = node.mediaClass == "Audio/Sink";
+      const ResolveProgramNameResult resolved = isSink ? ResolveProgramNameResult{.displayName = audioDeviceLabel(node)}
+                                                       : resolveProgramDisplayName(node, player);
       const std::string& resolvedAppName = resolved.displayName;
       logDesktopEntryMatchIfChanged(m_desktopMatchLogKey, node.id, resolved.desktop);
       logProgramVolumeResolutionIfChanged(m_programResolutionLogKey, node, player, resolvedAppName, mprisPlayerCount);
@@ -1252,7 +1254,7 @@ namespace {
       if (m_appNameLabel->text() != appNameText) {
         m_appNameLabel->setText(appNameText);
       }
-      const bool showSubtitle = !title.empty() && title != resolvedAppName;
+      const bool showSubtitle = !isSink && !title.empty() && title != resolvedAppName;
       if (m_subtitleLabel->visible() != showSubtitle) {
         m_subtitleLabel->setVisible(showSubtitle);
       }
@@ -1282,7 +1284,7 @@ namespace {
       }
 
       if (m_routingButton != nullptr) {
-        m_routingButton->setEnabled(nodeEnabled);
+        m_routingButton->setEnabled(nodeEnabled && !isSink);
         m_routingButton->setVariant(node.routePinned ? ButtonVariant::Outline : ButtonVariant::Ghost);
       }
 

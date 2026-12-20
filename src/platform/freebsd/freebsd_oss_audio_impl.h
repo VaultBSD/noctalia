@@ -176,6 +176,7 @@ public:
   void setProgramOutputVolume(std::uint32_t id, float volume);
   void setProgramOutputMuted(std::uint32_t id, bool muted);
   void moveProgramOutput(std::uint32_t programStreamId, std::uint32_t targetSinkId);
+  void setApplicationVolumeSinks(const std::vector<std::string>& /*names*/) {}
 
   void registerIpc(IpcService& ipc, const ConfigService& config);
   std::uint64_t changeSerial() const noexcept { return m_changeSerial; }
