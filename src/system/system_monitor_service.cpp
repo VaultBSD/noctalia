@@ -575,10 +575,8 @@ namespace {
 
   constexpr Logger kLog("sysmon");
 
+#ifndef __FreeBSD__
   std::uint64_t readZfsEvictableArcKb() {
-#ifdef __FreeBSD__
-    return noctalia::platform::freebsd::readZfsEvictableArcKb();
-#else
     std::ifstream file{"/proc/spl/kstat/zfs/arcstats"};
     if (!file.is_open()) {
       return 0;
@@ -606,8 +604,8 @@ namespace {
       return (arcSize - arcMin) / 1024;
     }
     return 0;
-#endif
   }
+#endif
 
 } // namespace
 
